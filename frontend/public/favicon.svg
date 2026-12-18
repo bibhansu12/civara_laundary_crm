@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="18" fill="#ffffff"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="16.5" fill="none" stroke="#d7e0ea" stroke-width="3"/>
+  <text x="31" y="43" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="700" font-size="32" letter-spacing="-1">
+    <tspan fill="#e8772e">C</tspan><tspan fill="#0f2744">L</tspan>
+  </text>
+</svg>
