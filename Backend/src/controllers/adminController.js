@@ -1,4 +1,4 @@
-import { clearAll, importData, resetDemo } from '../services/adminService.js';
+import { applyWebsitePrices, clearAll, importData, resetDemo } from '../services/adminService.js';
 import { stateRepository } from '../repositories/index.js';
 import { bearerToken } from '../middlewares/auth.js';
 import { backup } from './stateController.js';
@@ -18,6 +18,10 @@ export async function reset(req, res) {
 
 export async function clear(_req, res) {
   res.json(await clearAll());
+}
+
+export async function websitePrices(_req, res) {
+  res.json(await applyWebsitePrices());
 }
 
 export async function restore(req, res) {

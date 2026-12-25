@@ -1,6 +1,6 @@
 ﻿import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { getState, startTestServer } from './helpers.js';
+import { getState, startTestServer, useTestBilling } from './helpers.js';
 
 let ctx;
 let api;
@@ -35,17 +35,27 @@ after(async () => {
 beforeEach(async () => {
   await api.post('/api/admin/reset-demo', {});
   token = await api.login();
+  await useTestBilling(api, token);
 });
 
 describe('payments', () => {
+  test('online methods eSewa and Khalti are accepted, unknown ones are not', async () => {
+    for (const method of ['esewa', 'khalti']) {
+      const r = await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method, amount: 10 }, token);
+      assert.equal(r.status, 201);
+      assert.equal(r.data.method, method);
+    }
+    assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'paypal', amount: 10 }, token)).status, 400);
+  });
+
   test('wallet top-up adds balance and appears in the ledger', async () => {
     const before = await walletOf('cus_1');
-    const r = await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'upi', amount: 500, note: 'Prepaid' }, token);
+    const r = await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'bank', amount: 500, note: 'Prepaid' }, token);
     assert.equal(r.status, 201);
     assert.equal(r.data.kind, 'topup');
     assert.equal(r.data.orderId, null);
     assert.equal(r.data.amount, 500);
-    assert.equal(r.data.method, 'upi');
+    assert.equal(r.data.method, 'bank');
     assert.equal(r.data.by, 'stf_owner');
     assert.match(r.data.id, /^pay_/);
     assert.equal(await walletOf('cus_1'), before + 500);
@@ -58,17 +68,17 @@ describe('payments', () => {
   });
 
   test('part payments accumulate, overpayment is rejected', async () => {
-    const order = await newOrder(); // total 283
-    assert.equal(order.total, 283);
+    const order = await newOrder(); // total 240
+    assert.equal(order.total, 240);
     const p1 = await api.post('/api/payments', { orderId: order.id, customerId: 'cus_1', amount: 100, method: 'cash' }, token);
     assert.equal(p1.status, 201);
     assert.equal(p1.data.kind, 'order');
-    const p2 = await api.post('/api/payments', { orderId: order.id, customerId: 'cus_1', amount: 183, method: 'upi' }, token);
+    const p2 = await api.post('/api/payments', { orderId: order.id, customerId: 'cus_1', amount: 140, method: 'bank' }, token);
     assert.equal(p2.status, 201);
 
     let state = await getState(api, token);
     let stored = state.orders.find((o) => o.id === order.id);
-    assert.equal(stored.paid, 283);
+    assert.equal(stored.paid, 240);
 
     const over = await api.post('/api/payments', { orderId: order.id, customerId: 'cus_1', amount: 1, method: 'cash' }, token);
     assert.equal(over.status, 400);
@@ -76,7 +86,7 @@ describe('payments', () => {
 
     state = await getState(api, token);
     stored = state.orders.find((o) => o.id === order.id);
-    assert.equal(stored.paid, 283);
+    assert.equal(stored.paid, 240);
   });
 
   test('wallet payment deducts balance and deleting it refunds the wallet and order', async () => {
@@ -84,7 +94,7 @@ describe('payments', () => {
     await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'cash', amount: 500 }, token);
     assert.equal(await walletOf('cus_1'), start + 500);
 
-    const order = await newOrder(); // 283
+    const order = await newOrder(); // 240
     const paid = await api.post('/api/payments', { orderId: order.id, customerId: 'cus_1', amount: 200, method: 'wallet' }, token);
     assert.equal(paid.status, 201);
     assert.equal(await walletOf('cus_1'), start + 300);
@@ -101,7 +111,7 @@ describe('payments', () => {
 
   test('deleting a top-up takes the balance back (never below zero)', async () => {
     const start = await walletOf('cus_2');
-    const topup = await api.post('/api/payments', { customerId: 'cus_2', kind: 'topup', method: 'upi', amount: 300 }, token);
+    const topup = await api.post('/api/payments', { customerId: 'cus_2', kind: 'topup', method: 'bank', amount: 300 }, token);
     assert.equal(topup.status, 201);
     assert.equal(await walletOf('cus_2'), start + 300);
     await api.del(`/api/payments/${topup.data.id}`, token);
@@ -109,7 +119,7 @@ describe('payments', () => {
   });
 
   test('wallet payment fails when the balance is too low', async () => {
-    await api.post('/api/payments', { customerId: 'cus_2', kind: 'topup', method: 'upi', amount: 50 }, token);
+    await api.post('/api/payments', { customerId: 'cus_2', kind: 'topup', method: 'bank', amount: 50 }, token);
     const order = await newOrder({ customerId: 'cus_2' });
     const r = await api.post('/api/payments', { orderId: order.id, customerId: 'cus_2', amount: 100, method: 'wallet' }, token);
     assert.equal(r.status, 400);
@@ -119,8 +129,11 @@ describe('payments', () => {
   test('payment validation errors', async () => {
     const order = await newOrder();
     assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'wallet', amount: 100 }, token)).status, 400);
-    assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'upi', amount: 0 }, token)).status, 400);
+    assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'bank', amount: 0 }, token)).status, 400);
     assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'bitcoin', amount: 100 }, token)).status, 400);
+    for (const method of ['upi', 'card']) {
+      assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method, amount: 100 }, token)).status, 400, method);
+    }
     assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'order', method: 'cash', amount: 10 }, token)).status, 400);
     assert.equal((await api.post('/api/payments', { orderId: order.id, customerId: 'cus_1', amount: 10, method: 'cash', kind: 'topup' }, token)).status, 400);
     assert.equal((await api.post('/api/payments', { orderId: order.id, customerId: 'cus_2', amount: 10, method: 'cash' }, token)).status, 400);

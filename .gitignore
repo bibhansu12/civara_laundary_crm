@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+.vite/
+coverage/
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+*.local
+
+# Shop data: backups with customer data, test logins
+Backend/data/
+*.sql
+
+# Logs and temporary files
+logs/
+*.log
+*.tmp
+
+# Editor and system files
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+desktop.ini

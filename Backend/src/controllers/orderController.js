@@ -1,5 +1,5 @@
 import {
-  cancelOrder, cancelOrders, createOrder, deleteOrder, editOrder, listOrders, setOrderStatus, setOrdersStatus, updateOrder,
+  assignRiders, cancelOrder, cancelOrders, createOrder, deleteOrder, editOrder, listOrders, setOrderStatus, setOrdersStatus, updateOrder,
 } from '../services/orderService.js';
 
 export function list(_req, res) {
@@ -30,6 +30,10 @@ export async function status(req, res) {
 
 export async function bulkStatus(req, res) {
   res.json(await setOrdersStatus(req.body.ids, req.body.status, req.body.note, req.staff.id));
+}
+
+export async function bulkAssign(req, res) {
+  res.json(await assignRiders(req.body, req.staff.id));
 }
 
 export async function cancel(req, res) {

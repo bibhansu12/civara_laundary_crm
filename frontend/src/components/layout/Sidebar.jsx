@@ -4,14 +4,16 @@ import { navSections } from '../../utils/navConfig';
 import { useAuth } from '../../hooks/useAuth';
 import { getInitials } from '../../utils/format';
 
+// What the red number beside a menu item counts.
+const BADGE_TITLE = { overdue: 'Overdue orders', runs: 'Pickups and deliveries due today or late', lowStock: 'Items low in stock', tasks: 'Open tasks' };
 const formatCount = (n) => (n > 99 ? '99+' : n);
 
 export default function Sidebar({ collapsed = false, onToggle, counts = {}, onNavigate }) {
-  const { user, shop, can, logout } = useAuth();
+  const { user, shop, can, logout, authDisabled } = useAuth();
   const navigate = useNavigate();
 
   const sections = navSections
-    .map((s) => ({ ...s, items: s.items.filter((i) => can(i.key)) }))
+    .map((s) => ({ ...s, items: s.items.filter((i) => can(i.permission ?? i.key)) }))
     .filter((s) => s.items.length > 0);
 
   return (
@@ -54,7 +56,7 @@ export default function Sidebar({ collapsed = false, onToggle, counts = {}, onNa
                 >
                   <Icon size={18} />
                   <span className="nav-label">{item.label}</span>
-                  {badge > 0 && <span className="nav-badge">{formatCount(badge)}</span>}
+                  {badge > 0 && <span className="nav-badge" title={BADGE_TITLE[item.badgeKey]}>{formatCount(badge)}</span>}
                 </NavLink>
               );
             })}
@@ -63,7 +65,7 @@ export default function Sidebar({ collapsed = false, onToggle, counts = {}, onNa
       </nav>
 
       <div className="sidebar-user">
-        <button type="button" className="sidebar-user-main" onClick={() => navigate('/account')} title="My account">
+        <button type="button" className="sidebar-user-main" onClick={() => { if (!authDisabled) navigate('/account'); }} title={authDisabled ? user?.name : 'My account'}>
           <span className="avatar">{getInitials(user?.name)}</span>
           <span className="user-meta">
             <span className="user-name">{user?.name ?? 'Guest'}</span>

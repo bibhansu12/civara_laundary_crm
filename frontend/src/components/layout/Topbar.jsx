@@ -1,58 +1,57 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Search, Zap, Bell, MessageCircle, Moon, Sun, Maximize, Minimize, Menu, LogOut, Settings,
-  Plus, CalendarPlus, UserPlus, IndianRupee, Receipt, CheckCheck, ChevronRight, Inbox, ShoppingBag, User, Trash2,
+  Search, Zap, Bell, Moon, Sun, Maximize, Minimize, Menu, LogOut, Settings,
+  Plus, CalendarPlus, UserPlus, Banknote, Receipt, ShoppingBag, User,
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useTheme } from '../../hooks/useTheme';
 import { useStore } from '../../context/StoreContext';
 import { useUI } from '../../context/UIContext';
-import { getInitials, relativeTime, digitsOnly, formatCurrency } from '../../utils/format';
+import { getInitials, digitsOnly, formatCurrency, formatDate } from '../../utils/format';
 import { navItems } from '../../utils/navConfig';
-import { ORDER_STATUS_META } from '../../utils/constants';
+import { OPEN_STATUSES, ORDER_STATUS_META, hasTag, isTagSearch } from '../../utils/constants';
 
 const formatCount = (n) => (n > 99 ? '99+' : n);
 
 export default function Topbar({ onMenu }) {
-  const { user, logout, can } = useAuth();
+  const { user, logout, can, authDisabled } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const { db, markNotification, markAllNotifications, clearNotifications } = useStore();
+  const { db, orderCode } = useStore();
   const ui = useUI();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
-  const [open, setOpen] = useState(null); // 'search' | 'quick' | 'notifications' | 'messages' | 'profile'
+  const [open, setOpen] = useState(null); // 'search' | 'quick' | 'profile'
   const [query, setQuery] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const headerRef = useRef(null);
   const inputRef = useRef(null);
 
-  const notifications = db.notifications;
-  const unreadNotifications = notifications.filter((n) => !n.read).length;
-  const inbox = useMemo(() => {
-    const latest = new Map();
-    db.messages.filter((m) => m.direction === 'in').forEach((m) => {
-      const cur = latest.get(m.customerId);
-      if (!cur || m.at > cur.at) latest.set(m.customerId, m);
-    });
-    return [...latest.values()].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 6);
-  }, [db.messages]);
-  const unreadMessages = db.messages.filter((m) => m.direction === 'in' && !m.read).length;
+  const unreadNotifications = db.notifications.filter((n) => !n.read).length;
 
-  const pages = useMemo(() => navItems.filter((p) => can(p.key)), [can]);
+  const pages = useMemo(() => navItems.filter((p) => can(p.permission ?? p.key)), [can]);
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return { pages, orders: [], customers: [] };
     const digits = digitsOnly(q);
     const customerById = Object.fromEntries(db.customers.map((c) => [c.id, c]));
+    // A tag number (C004-1.3) finds only the orders with that piece, those still open first.
+    if (isTagSearch(q)) {
+      const tagged = db.orders
+        .filter((o) => hasTag(o, orderCode(o), q))
+        .sort((a, b) => OPEN_STATUSES.includes(b.status) - OPEN_STATUSES.includes(a.status) || b.createdAt.localeCompare(a.createdAt))
+        .map((o) => ({ ...o, customer: customerById[o.customerId], tag: q }));
+      return { pages: [], orders: can('orders') ? tagged : [], customers: [] };
+    }
     const customers = db.customers
       .filter((c) => c.name.toLowerCase().includes(q) || (digits.length >= 3 && c.phone.includes(digits)))
       .slice(0, 5);
     const orders = db.orders
       .filter((o) => {
         const c = customerById[o.customerId];
-        return o.number.toLowerCase().includes(q) || (digits.length >= 3 && o.number.includes(digits)) || c?.name.toLowerCase().includes(q) || (digits.length >= 3 && c?.phone.includes(digits));
+        return orderCode(o).toLowerCase() === q || o.number.toLowerCase().includes(q) || (digits.length >= 3 && o.number.includes(digits)) || c?.name.toLowerCase().includes(q) || (digits.length >= 3 && c?.phone.includes(digits));
       })
       .slice(0, 6)
       .map((o) => ({ ...o, customer: customerById[o.customerId] }));
@@ -61,10 +60,10 @@ export default function Topbar({ onMenu }) {
       orders: can('orders') ? orders : [],
       customers: can('customers') ? customers : [],
     };
-  }, [query, pages, db.customers, db.orders, can]);
+  }, [query, pages, db.customers, db.orders, can, orderCode]);
 
   const flat = [
-    ...results.orders.map((o) => ({ type: 'order', id: o.id })),
+    ...results.orders.map((o) => ({ type: 'order', id: o.id, tag: o.tag })),
     ...results.customers.map((c) => ({ type: 'customer', id: c.id })),
     ...results.pages.map((p) => ({ type: 'page', path: p.path })),
   ];
@@ -80,7 +79,7 @@ export default function Topbar({ onMenu }) {
     close();
     setQuery('');
     inputRef.current?.blur();
-    if (r.type === 'order') ui.openOrder(r.id);
+    if (r.type === 'order') ui.openOrder(r.id, r.tag);
     else if (r.type === 'customer') ui.openCustomer(r.id);
     else navigate(r.path);
   };
@@ -132,13 +131,12 @@ export default function Topbar({ onMenu }) {
 
   const quickActions = [
     { key: 'pos', label: 'New order', icon: Plus, run: () => go('/pos') },
-    { key: 'delivery', label: 'Book a pickup', icon: CalendarPlus, run: () => go('/delivery?book=1') },
+    { key: 'rider', label: 'Assign a pickup', icon: CalendarPlus, run: () => go('/rider?add=pickup') },
     { key: 'customers', label: 'Add customer', icon: UserPlus, run: () => { close(); ui.openCustomerForm(); } },
-    { key: 'payments', label: 'Collect payment', icon: IndianRupee, run: () => { close(); ui.openPayment({}); } },
+    { key: 'payments', label: 'Collect payment', icon: Banknote, run: () => { close(); ui.openPayment({}); } },
     { key: 'expenses', label: 'Record expense', icon: Receipt, run: () => go('/expenses?new=1') },
   ].filter((a) => can(a.key));
 
-  const customerName = (id) => db.customers.find((c) => c.id === id)?.name ?? 'Customer';
   const initials = getInitials(user?.name);
   let resultIndex = -1;
 
@@ -163,7 +161,7 @@ export default function Topbar({ onMenu }) {
                 pickResult(flat[0]);
               }
             }}
-            placeholder="Search orders, customers, phone, pages…"
+            placeholder="Search orders, tags, customers, phone, pages…"
             aria-label="Search"
             aria-expanded={open === 'search'}
             aria-controls="search-panel"
@@ -180,9 +178,9 @@ export default function Topbar({ onMenu }) {
               resultIndex += 1;
               const meta = ORDER_STATUS_META[o.status];
               return (
-                <button key={o.id} type="button" role="option" aria-selected="false" className={`search-option ${resultIndex === 0 ? 'is-first' : ''}`} onClick={() => pickResult({ type: 'order', id: o.id })}>
+                <button key={o.id} type="button" role="option" aria-selected="false" className={`search-option ${resultIndex === 0 ? 'is-first' : ''}`} onClick={() => pickResult({ type: 'order', id: o.id, tag: o.tag })}>
                   <span className={`search-option-icon tone-${meta.tone}`}><ShoppingBag size={16} /></span>
-                  <span className="search-option-label">{o.number} · {o.customer?.name}<small>{formatCurrency(o.total)}</small></span>
+                  <span className="search-option-label">{orderCode(o)} · {o.customer?.name}<small>{o.tag ? `Tag ${o.tag.toUpperCase()} · ${formatDate(o.createdAt)}` : formatCurrency(o.total)}</small></span>
                   <span className="search-option-section">{meta.short}</span>
                 </button>
               );
@@ -221,21 +219,14 @@ export default function Topbar({ onMenu }) {
           </button>
         )}
 
-        <button type="button" className={`icon-btn hide-sm ${open === 'quick' ? 'is-active' : ''}`} aria-label="Quick actions" title="Quick actions" aria-haspopup="true" aria-expanded={open === 'quick'} onClick={() => toggleMenu('quick')}>
+        {quickActions.length > 0 && <button type="button" className={`icon-btn hide-sm ${open === 'quick' ? 'is-active' : ''}`} aria-label="Quick actions" title="Quick actions" aria-haspopup="true" aria-expanded={open === 'quick'} onClick={() => toggleMenu('quick')}>
           <Zap size={19} />
-        </button>
+        </button>}
 
-        <button type="button" className={`icon-btn ${open === 'notifications' ? 'is-active' : ''}`} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ''}`} title="Notifications" aria-haspopup="true" aria-expanded={open === 'notifications'} onClick={() => toggleMenu('notifications')}>
+        <button type="button" className={`icon-btn ${pathname === '/notifications' ? 'is-active' : ''}`} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ''}`} title="Notifications" onClick={() => go('/notifications')}>
           <Bell size={19} />
           {unreadNotifications > 0 && <span className="icon-badge">{formatCount(unreadNotifications)}</span>}
         </button>
-
-        {can('messages') && (
-          <button type="button" className={`icon-btn ${open === 'messages' ? 'is-active' : ''}`} aria-label={`Messages${unreadMessages ? `, ${unreadMessages} unread` : ''}`} title="Messages" aria-haspopup="true" aria-expanded={open === 'messages'} onClick={() => toggleMenu('messages')}>
-            <MessageCircle size={19} />
-            {unreadMessages > 0 && <span className="icon-badge">{formatCount(unreadMessages)}</span>}
-          </button>
-        )}
 
         <button type="button" className="icon-btn hide-xs" aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'} title={theme === 'light' ? 'Dark theme' : 'Light theme'} aria-pressed={theme === 'dark'} onClick={toggleTheme}>
           {theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}
@@ -260,66 +251,6 @@ export default function Topbar({ onMenu }) {
           </div>
         )}
 
-        {open === 'notifications' && (
-          <div className="popover" role="dialog" aria-label="Notifications">
-            <div className="popover-head">
-              <span className="popover-title">Notifications</span>
-              <span className="popover-actions">
-                {unreadNotifications > 0 && (
-                  <button type="button" className="popover-link" onClick={markAllNotifications}><CheckCheck size={14} /> Mark all read</button>
-                )}
-                {notifications.length > 0 && (
-                  <button type="button" className="popover-link" onClick={clearNotifications} aria-label="Clear all notifications" title="Clear all"><Trash2 size={14} /></button>
-                )}
-              </span>
-            </div>
-            <div className="popover-scroll">
-              {notifications.length === 0 ? (
-                <div className="pop-empty">Nothing new right now.</div>
-              ) : (
-                notifications.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    className={`pop-item ${!n.read ? 'is-unread' : ''}`}
-                    onClick={() => { markNotification(n.id); if (n.link) go(n.link); }}
-                  >
-                    <span className={`pop-icon tone-${n.tone}`}><Bell size={15} /></span>
-                    <span className="pop-body">
-                      <span className="pop-title">{n.title}</span>
-                      <span className="pop-text">{n.body}</span>
-                      <span className="pop-time">{relativeTime(n.at)}</span>
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
-        {open === 'messages' && (
-          <div className="popover" role="dialog" aria-label="Messages">
-            <div className="popover-head">
-              <span className="popover-title">Messages</span>
-              <button type="button" className="popover-link" onClick={() => go('/messages')}>Open inbox <ChevronRight size={14} /></button>
-            </div>
-            {inbox.length === 0 ? (
-              <div className="pop-empty"><Inbox size={20} /><div>No messages yet.</div></div>
-            ) : (
-              inbox.map((m) => (
-                <button key={m.id} type="button" className={`pop-item ${!m.read ? 'is-unread' : ''}`} onClick={() => go(`/messages?c=${m.customerId}`)}>
-                  <span className="pop-icon tone-teal">{getInitials(customerName(m.customerId))}</span>
-                  <span className="pop-body">
-                    <span className="pop-title">{customerName(m.customerId)}</span>
-                    <span className="pop-text">{m.text}</span>
-                    <span className="pop-time">{relativeTime(m.at)}</span>
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
-        )}
-
         {open === 'profile' && (
           <div className="popover" role="menu" aria-label="Account">
             <div className="profile-card">
@@ -330,7 +261,9 @@ export default function Topbar({ onMenu }) {
               </div>
             </div>
             <div className="menu-divider" />
-            <button type="button" role="menuitem" className="menu-item" onClick={() => go('/account')}><User size={17} /> My account</button>
+            {!authDisabled && (
+              <button type="button" role="menuitem" className="menu-item" onClick={() => go('/account')}><User size={17} /> My account</button>
+            )}
             {can('settings') && (
               <button type="button" role="menuitem" className="menu-item" onClick={() => go('/settings')}><Settings size={17} /> Settings</button>
             )}

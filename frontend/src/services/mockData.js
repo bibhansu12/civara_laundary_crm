@@ -26,7 +26,7 @@ export const notifications = [
   {
     id: 'n3',
     title: 'Payment received',
-    body: '₹780 collected against order ORD-1037.',
+    body: 'Rs 780 collected against order ORD-1037.',
     time: '1 hr ago',
     tone: 'green',
     unread: true,

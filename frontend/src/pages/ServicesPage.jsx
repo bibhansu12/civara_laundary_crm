@@ -1,46 +1,64 @@
 import { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Download, Shirt, Ticket, Sparkles, Layers } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Plus, Pencil, Trash2, Download, Shirt, Ticket, Sparkles, Layers, Repeat, Globe } from 'lucide-react';
 import Card from '../components/common/Card';
+import RiderPaySettings from '../components/riders/RiderPaySettings';
 import StatusBadge from '../components/common/StatusBadge';
 import FormModal from '../components/common/FormModal';
 import { PageHeader, Segmented, SearchInput, ChipTabs, EmptyState } from '../components/common/ui';
 import { useStore } from '../context/StoreContext';
 import { useUI } from '../context/UIContext';
+import { useAuth } from '../hooks/useAuth';
 import { GARMENT_CATEGORIES, SERVICE_TONES } from '../utils/constants';
 import { formatCurrency, formatDate, todayKey } from '../utils/format';
-import { downloadCSV } from '../utils/csv';
+import { downloadPDF } from '../utils/pdf';
 
 const serviceFields = [
   { key: 'name', label: 'Service name *', required: true, placeholder: 'e.g. Wash & Fold' },
   { key: 'code', label: 'Short code *', required: true, placeholder: 'e.g. WF', hint: 'Printed on tags (2–3 letters)' },
   { key: 'unit', label: 'Charged per', type: 'select', options: [{ value: 'piece', label: 'Piece (price per garment)' }, { value: 'kg', label: 'Kilogram (weight)' }] },
-  { key: 'rate', label: 'Rate per kg (₹)', type: 'number', min: 0, hint: 'Only used for per-kg services' },
+  { key: 'rate', label: 'Rate per kg (Rs)', type: 'number', min: 0, hint: 'Only used for per-kg services' },
   { key: 'turnaround', label: 'Turnaround (days) *', type: 'number', min: 0, required: true },
   { key: 'tone', label: 'Colour', type: 'select', options: SERVICE_TONES },
   { key: 'description', label: 'Description', type: 'textarea', span: 2, rows: 2 },
+  { key: 'normalWash', label: 'Normal wash (per kg only)', type: 'toggle', span: 2, hint: 'Covered by monthly plans and counts towards free delivery' },
+  { key: 'flatDelivery', label: 'Always charge delivery', type: 'toggle', span: 2, hint: 'Never free by weight, e.g. blankets' },
   { key: 'active', label: 'Available at the counter', type: 'toggle', span: 2 },
+];
+
+const planFields = [
+  { key: 'name', label: 'Plan name *', required: true, span: 2 },
+  { key: 'price', label: 'Price per month (Rs) *', type: 'number', min: 0, step: 1, required: true },
+  { key: 'kgLimit', label: 'Clothes per month (kg) *', type: 'number', min: 1, required: true },
+  { key: 'pickupLimit', label: 'Pickups per month *', type: 'number', min: 0, step: 1, required: true },
+  { key: 'featured', label: 'Most popular', type: 'toggle', span: 2 },
+  { key: 'active', label: 'Available to sell', type: 'toggle', span: 2 },
 ];
 
 const couponFields = [
   { key: 'code', label: 'Code *', required: true, placeholder: 'e.g. SUMMER15' },
-  { key: 'type', label: 'Type', type: 'select', options: [{ value: 'percent', label: 'Percent off' }, { value: 'flat', label: 'Flat ₹ off' }] },
+  { key: 'type', label: 'Type', type: 'select', options: [{ value: 'percent', label: 'Percent off' }, { value: 'flat', label: 'Flat Rs off' }] },
   { key: 'value', label: 'Value *', type: 'number', min: 1, required: true },
-  { key: 'maxDiscount', label: 'Max discount (₹)', type: 'number', min: 0, hint: '0 = no cap (percent only)' },
-  { key: 'minOrder', label: 'Minimum order (₹)', type: 'number', min: 0 },
+  { key: 'maxDiscount', label: 'Max discount (Rs)', type: 'number', min: 0, hint: '0 = no cap (percent only)' },
+  { key: 'minOrder', label: 'Minimum order (Rs)', type: 'number', min: 0 },
   { key: 'expiresOn', label: 'Expires on', type: 'date' },
   { key: 'description', label: 'Description', span: 2 },
   { key: 'active', label: 'Active', type: 'toggle', span: 2 },
 ];
 
 export default function ServicesPage() {
-  const { db, add, update, remove } = useStore();
+  const { db, add, update, remove, applyWebsitePrices } = useStore();
   const ui = useUI();
-  const [tab, setTab] = useState('prices');
+  const { can } = useAuth();
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(['plans', 'riders'].includes(params.get('tab')) ? params.get('tab') : 'prices');
   const [form, setForm] = useState(null); // { kind, item }
   const [category, setCategory] = useState('All');
   const [query, setQuery] = useState('');
 
-  const pieceServices = db.services.filter((s) => s.unit === 'piece');
+  // The price list leaves out hidden garments and switched-off services.
+  const pieceServices = db.services.filter((s) => s.unit === 'piece' && s.active);
+  const shownGarments = db.garments.filter((g) => g.active);
   const usage = useMemo(() => {
     const svc = {};
     const gar = {};
@@ -51,7 +69,7 @@ export default function ServicesPage() {
     return { svc, gar };
   }, [db.orders]);
 
-  const garments = db.garments.filter((g) =>
+  const garments = shownGarments.filter((g) =>
     (category === 'All' || g.category === category) && (!query.trim() || g.name.toLowerCase().includes(query.trim().toLowerCase()))
   );
 
@@ -91,9 +109,17 @@ export default function ServicesPage() {
   };
 
   const saveGarment = (v) => {
-    if (db.garments.some((g) => g.name.toLowerCase() === v.name.toLowerCase() && g.id !== form.item?.id)) return 'A garment with this name already exists.';
-    if (form.item) update('garments', form.item.id, { name: v.name, category: v.category, active: v.active });
-    else add('garments', { name: v.name, category: v.category, active: v.active, prices: {} }, 'gar');
+    const same = db.garments.filter((g) => g.name.toLowerCase() === v.name.toLowerCase() && g.id !== form.item?.id);
+    const hidden = same.find((g) => !g.active);
+    if (same.some((g) => g.active) || (form.item && hidden)) return 'A garment with this name already exists.';
+    if (hidden) {
+      // Hidden garments are not listed, so adding the name again brings the old one back.
+      update('garments', hidden.id, { name: v.name, category: v.category, active: true });
+      ui.toast('Garment is back with its old prices – check them');
+      return null;
+    }
+    if (form.item) update('garments', form.item.id, { name: v.name, category: v.category });
+    else add('garments', { name: v.name, category: v.category, active: true, prices: {} }, 'gar');
     ui.toast(form.item ? 'Garment updated' : 'Garment added – now set its prices');
     return null;
   };
@@ -112,6 +138,38 @@ export default function ServicesPage() {
     return null;
   };
 
+  const savePlan = (v) => {
+    if (!Number.isInteger(v.price) || !Number.isInteger(v.pickupLimit)) return 'Price and pickups must be whole numbers.';
+    const data = { ...v, description: form.item?.description ?? '' };
+    if (form.item) update('plans', form.item.id, data);
+    else add('plans', data, 'pln');
+    ui.toast(form.item ? 'Plan updated' : 'Plan added');
+    return null;
+  };
+
+  const deletePlan = async (p) => {
+    const ok = await ui.confirm({ title: `Delete ${p.name}?`, message: 'It can no longer be sold. Customers already on it keep their plan until it ends.', confirmLabel: 'Delete' });
+    if (!ok) return;
+    remove('plans', p.id);
+    ui.toast('Plan deleted', 'warning');
+  };
+
+  const loadWebsite = async () => {
+    const ok = await ui.confirm({
+      title: 'Load shop price list?',
+      message: 'This sets the rates, garments and monthly plans from your shop price list, and Rs 150 delivery (free above 10 kg normal wash). Your other services, garments and plans are switched off, not deleted. Past orders do not change.',
+      confirmLabel: 'Load price list',
+      tone: 'primary',
+    });
+    if (!ok) return;
+    try {
+      await applyWebsitePrices();
+      ui.toast('Shop price list loaded');
+    } catch (err) {
+      ui.toast(err.message, 'error');
+    }
+  };
+
   const saveCoupon = (v) => {
     const code = v.code.toUpperCase().replace(/\s+/g, '');
     if (db.coupons.some((c) => c.code === code && c.id !== form.item?.id)) return 'This code already exists.';
@@ -126,17 +184,17 @@ export default function ServicesPage() {
   const couponUses = (code) => db.orders.filter((o) => o.couponCode === code).length;
 
   const exportPrices = () => {
-    downloadCSV('price-list.csv', db.garments, [
+    downloadPDF('price-list.pdf', shownGarments, [
       { label: 'Garment', value: (g) => g.name },
       { label: 'Category', value: (g) => g.category },
       ...pieceServices.map((s) => ({ label: s.name, value: (g) => g.prices[s.id] ?? '' })),
-    ]);
+    ], { title: 'Price list', shop: db.settings.shop });
     ui.toast('Price list exported');
   };
 
   return (
     <>
-      <PageHeader title="Services & prices" subtitle="What you offer, what it costs, add-ons and offers." />
+      <PageHeader title="Services & prices" subtitle="What you offer, what it costs, monthly plans, add-ons, offers and rider pay." actions={can('settings') && <button type="button" className="btn" onClick={loadWebsite}><Globe size={16} /> Load price list</button>} />
 
       <Segmented
         label="Section"
@@ -145,10 +203,14 @@ export default function ServicesPage() {
         options={[
           { key: 'prices', label: 'Price list' },
           { key: 'services', label: 'Services' },
+          { key: 'plans', label: 'Monthly plans' },
           { key: 'addons', label: 'Add-ons' },
           { key: 'coupons', label: 'Coupons' },
+          ...(can('staff') ? [{ key: 'riders', label: 'Rider pay' }] : []),
         ]}
       />
+
+      {tab === 'riders' && can('staff') && <RiderPaySettings />}
 
       {tab === 'services' && (
         <>
@@ -163,7 +225,7 @@ export default function ServicesPage() {
                   <span className="svc-dot svc-dot-lg">{s.code}</span>
                   <div className="grow">
                     <h3>{s.name}</h3>
-                    <span className="muted-text">{s.unit === 'kg' ? `${formatCurrency(s.rate)} per kg` : `${db.garments.filter((g) => g.prices[s.id]).length} garments priced`}</span>
+                    <span className="muted-text">{s.unit === 'kg' ? `${formatCurrency(s.rate)} per kg` : `${shownGarments.filter((g) => g.prices[s.id]).length} garments priced`}</span>
                   </div>
                   {!s.active && <StatusBadge tone="gray">Off</StatusBadge>}
                 </div>
@@ -183,10 +245,38 @@ export default function ServicesPage() {
         </>
       )}
 
+      {tab === 'plans' && (
+        <>
+          <div className="row-between">
+            <span className="muted-text">New prices apply to new sales. Running plans keep the terms they were sold with.</span>
+            <button type="button" className="btn btn-primary" onClick={() => setForm({ kind: 'plan', item: null })}><Plus size={16} /> Add plan</button>
+          </div>
+          {db.plans.length === 0 ? <Card><EmptyState icon={Repeat} title="No monthly plans" text="Add a plan, or load the shop price list." /></Card> : (
+            <div className="card-grid">
+              {db.plans.map((p) => (
+                <Card key={p.id} className={`service-card plan-card ${p.featured ? 'tone-teal' : 'tone-gray'} ${p.active ? '' : 'is-off'}`}>
+                  <div className="row-between">
+                    <h3>{p.name}</h3>
+                    {!p.active ? <StatusBadge tone="gray">Off</StatusBadge> : p.featured && <StatusBadge tone="teal">Most popular</StatusBadge>}
+                  </div>
+                  <div className="plan-price">{formatCurrency(p.price)} <small>per month</small></div>
+                  <p className="service-desc">Up to {p.kgLimit} kg clothes · {p.pickupLimit} pickups a month</p>
+                  <div className="card-actions">
+                    <button type="button" className="btn btn-sm" onClick={() => update('plans', p.id, { active: !p.active })}>{p.active ? 'Switch off' : 'Switch on'}</button>
+                    <button type="button" className="btn btn-sm" onClick={() => setForm({ kind: 'plan', item: p })}><Pencil size={14} /> Edit</button>
+                    <button type="button" className="btn btn-sm btn-ghost-danger" onClick={() => deletePlan(p)} aria-label={`Delete ${p.name}`}><Trash2 size={14} /></button>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
       {tab === 'prices' && (
         <Card>
           <div className="orders-toolbar">
-            <ChipTabs tabs={['All', ...GARMENT_CATEGORIES].map((c) => ({ key: c, label: c, count: c === 'All' ? db.garments.length : db.garments.filter((g) => g.category === c).length }))} value={category} onChange={setCategory} />
+            <ChipTabs tabs={['All', ...GARMENT_CATEGORIES].map((c) => ({ key: c, label: c, count: c === 'All' ? shownGarments.length : shownGarments.filter((g) => g.category === c).length }))} value={category} onChange={setCategory} />
           </div>
           <div className="toolbar-row">
             <SearchInput value={query} onChange={setQuery} placeholder="Find garment…" className="grow" />
@@ -208,10 +298,10 @@ export default function ServicesPage() {
                 </thead>
                 <tbody>
                   {garments.map((g) => (
-                    <tr key={g.id} className={g.active ? '' : 'is-off'}>
+                    <tr key={g.id}>
                       <td>
                         <span className="strong">{g.name}</span>
-                        <div className="cell-sub">{g.category}{!g.active ? ' · hidden' : ''}</div>
+                        <div className="cell-sub">{g.category}</div>
                       </td>
                       {pieceServices.map((s) => (
                         <td key={s.id} className="num">
@@ -314,6 +404,9 @@ export default function ServicesPage() {
       {form?.kind === 'service' && (
         <FormModal title={form.item ? 'Edit service' : 'Add service'} fields={serviceFields} initial={form.item ?? { unit: 'piece', rate: 0, turnaround: 2, tone: 'blue', active: true }} onSubmit={saveService} onClose={() => setForm(null)} />
       )}
+      {form?.kind === 'plan' && (
+        <FormModal title={form.item ? 'Edit plan' : 'Add plan'} fields={planFields} initial={form.item ?? { active: true }} onSubmit={savePlan} onClose={() => setForm(null)} />
+      )}
       {form?.kind === 'garment' && (
         <FormModal
           title={form.item ? 'Edit garment' : 'Add garment'}
@@ -321,9 +414,8 @@ export default function ServicesPage() {
           fields={[
             { key: 'name', label: 'Garment name *', required: true, span: 2, placeholder: 'e.g. Pathani suit' },
             { key: 'category', label: 'Category', type: 'select', options: GARMENT_CATEGORIES, span: 2 },
-            { key: 'active', label: 'Show at the counter', type: 'toggle', span: 2 },
           ]}
-          initial={form.item ?? { category: 'Men', active: true }}
+          initial={form.item ?? { category: 'Men' }}
           onSubmit={saveGarment}
           onClose={() => setForm(null)}
         />
@@ -334,7 +426,7 @@ export default function ServicesPage() {
           size="sm"
           fields={[
             { key: 'name', label: 'Name *', required: true, span: 2 },
-            { key: 'price', label: 'Price (₹) *', type: 'number', min: 0, required: true, span: 2 },
+            { key: 'price', label: 'Price (Rs) *', type: 'number', min: 0, required: true, span: 2 },
             { key: 'active', label: 'Active', type: 'toggle', span: 2 },
           ]}
           initial={form.item ?? { active: true }}

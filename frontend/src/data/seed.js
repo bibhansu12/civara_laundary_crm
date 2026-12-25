@@ -15,24 +15,23 @@ function rng(seed) {
 
 export const DEFAULT_SETTINGS = {
   shop: {
-    name: 'Civara Laundry',
-    branch: 'Koramangala',
-    phone: '+91 80 4567 8910',
-    email: 'hello@civaralaundry.com',
-    address: '42, 5th Cross, Koramangala 4th Block, Bengaluru 560034',
-    gstin: '29ABCDE1234F1Z5',
+    name: 'Civara Laundry Express',
+    branch: 'Kalanki, Bafal',
+    phone: '+977 971-2078120',
+    email: '',
+    address: 'Kalanki, Bafal, Kathmandu, Nepal',
+    gstin: '',
     openAt: '08:00',
     closeAt: '21:00',
   },
   billing: {
     prefix: 'CIV',
     nextNumber: 1001,
-    taxEnabled: true,
-    taxRate: 18,
-    taxLabel: 'GST',
     expressPct: 50,
-    deliveryCharge: 40,
-    freeDeliveryAbove: 499,
+    deliveryCharge: 150,
+    deliveryRule: 'weight',
+    freeDeliveryAboveKg: 10,
+    freeDeliveryAbove: 1500,
     defaultTurnaround: 2,
     loyaltyEarnPer100: 1,
     pointValue: 1,
@@ -43,8 +42,12 @@ export const DEFAULT_SETTINGS = {
     ready: 'Hi {name}, your order {order} is ready! Balance due {balance}. Collect from {shop} or reply for home delivery.',
     out: 'Hi {name}, your order {order} is out for delivery and will reach you shortly. – {shop}',
     delivered: 'Hi {name}, order {order} has been delivered. Thank you for choosing {shop}!',
-    reminder: 'Hi {name}, a gentle reminder: {balance} is pending on order {order}. You can pay by UPI or cash. – {shop}',
+    reminder: 'Hi {name}, a gentle reminder: {balance} is pending on order {order}. You can pay by cash or bank transfer. – {shop}',
+    planReceived: 'Hi {name}, we have received your order {order} ({pieces} pcs, {order_kg} kg on your {plan}). Ready by {due}. Plan balance: {plan_left} kg and {plan_pickups} pickups until {plan_end}. To pay: {balance}. – {shop}',
+    planStatus: 'Hi {name}, your {plan} runs until {plan_end}. You have {plan_left} kg and {plan_pickups} pickups left. – {shop}',
+    planRenew: 'Hi {name}, it is time to renew your {plan}. It has {plan_left} kg left and its end date is {plan_end}. Reply or visit us to renew. – {shop}',
   },
+  riderPay: Object.fromEntries(['pickup', 'to_warehouse', 'to_washing', 'from_washing', 'delivery'].map((work) => [work, { unit: 'kg', rate: 0 }])),
   receiptFooter: 'Thank you! Garments not collected within 30 days are not our responsibility.',
   permissions: {
     owner: ['*'],
@@ -116,7 +119,7 @@ const CUSTOMER_NAMES = [
   'Arnav Gupta', 'Tanvi Shetty', 'Harsh Agarwal', 'Riya Banerjee', 'Varun Chopra', 'Shreya Ghosh', 'Kunal Malhotra', 'Aditi Mishra',
   'Yash Thakur', 'Nandini Krishnan', 'Omkar Patil', 'Sanya Arora', 'Dev Bhatia', 'Zoya Khan', 'Gautam Saxena', 'Lavanya Murthy',
 ];
-const AREAS = ['Koramangala', 'HSR Layout', 'BTM Layout', 'Indiranagar', 'Jayanagar', 'Ejipura', 'Bellandur', 'Domlur'];
+const AREAS = ['Kalanki', 'HSR Layout', 'BTM Layout', 'Indiranagar', 'Jayanagar', 'Ejipura', 'Bellandur', 'Domlur'];
 const STREETS = ['1st Main', '4th Cross', '17th Main', '80 Feet Road', '6th Block', 'Sector 2', '27th Cross', 'Inner Ring Road'];
 
 const INVENTORY = [
@@ -269,7 +272,7 @@ export function createSeed() {
       };
       if (finalStatus !== 'cancelled') {
         const r = rand();
-        const method = pick(['cash', 'upi', 'upi', 'upi', 'card']);
+        const method = pick(['cash', 'bank', 'bank', 'bank', 'cash']);
         if (finalStatus === 'delivered') {
           if (r < 0.88) pay(order.total, new Date(history[history.length - 1].at), method);
           else if (r < 0.95) pay(Math.round(order.total / 2), createdAt, method);
@@ -311,12 +314,12 @@ export function createSeed() {
 
   // Wallet top-ups as payments too, so the ledger matches balances.
   customers.filter((c) => c.wallet > 0).forEach((c) => {
-    payments.push({ id: `pay_${payments.length + 1}`, orderId: null, customerId: c.id, amount: c.wallet, method: 'upi', at: atDay(-int(5, 30), 12).toISOString(), note: 'Prepaid wallet top-up', by: 'stf_cnt1', kind: 'topup' });
+    payments.push({ id: `pay_${payments.length + 1}`, orderId: null, customerId: c.id, amount: c.wallet, method: 'bank', at: atDay(-int(5, 30), 12).toISOString(), note: 'Prepaid wallet top-up', by: 'stf_cnt1', kind: 'topup' });
   });
 
   const coupons = [
     { id: 'cpn_1', code: 'WELCOME20', type: 'percent', value: 20, maxDiscount: 200, minOrder: 300, expiresOn: dateKey(addDays(now, 60)), active: true, description: 'First order discount' },
-    { id: 'cpn_2', code: 'FLAT100', type: 'flat', value: 100, maxDiscount: 0, minOrder: 999, expiresOn: dateKey(addDays(now, 20)), active: true, description: 'Flat ₹100 off on ₹999+' },
+    { id: 'cpn_2', code: 'FLAT100', type: 'flat', value: 100, maxDiscount: 0, minOrder: 999, expiresOn: dateKey(addDays(now, 20)), active: true, description: 'Flat Rs 100 off on Rs 999+' },
     { id: 'cpn_3', code: 'DIWALI25', type: 'percent', value: 25, maxDiscount: 300, minOrder: 500, expiresOn: dateKey(addDays(now, -15)), active: false, description: 'Festive offer (ended)' },
   ];
 
@@ -327,9 +330,9 @@ export function createSeed() {
       expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Rent', amount: 45000, method: 'bank', paidTo: 'Landlord – Mr. Rao', note: 'Monthly shop rent' });
       expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Salary', amount: 141000, method: 'bank', paidTo: 'Staff payroll', note: 'Monthly salaries' });
     }
-    if (d.getDate() === 8) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Electricity', amount: int(9000, 13000), method: 'upi', paidTo: 'BESCOM', note: '' });
-    if (d.getDate() === 10) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Water', amount: int(1500, 2500), method: 'upi', paidTo: 'BWSSB', note: '' });
-    if (rand() < 0.35) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: pick(['Supplies', 'Fuel & transport', 'Miscellaneous', 'Supplies', 'Maintenance']), amount: int(2, 30) * 50, method: pick(['cash', 'cash', 'upi']), paidTo: pick(['CleanChem Supplies', 'Petrol pump', 'Tea & snacks', 'PackRight', 'Electrician']), note: '' });
+    if (d.getDate() === 8) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Electricity', amount: int(9000, 13000), method: 'bank', paidTo: 'BESCOM', note: '' });
+    if (d.getDate() === 10) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Water', amount: int(1500, 2500), method: 'bank', paidTo: 'BWSSB', note: '' });
+    if (rand() < 0.35) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: pick(['Supplies', 'Fuel & transport', 'Miscellaneous', 'Supplies', 'Maintenance']), amount: int(2, 30) * 50, method: pick(['cash', 'cash', 'bank']), paidTo: pick(['CleanChem Supplies', 'Petrol pump', 'Tea & snacks', 'PackRight', 'Electrician']), note: '' });
   }
 
   const attendance = [];

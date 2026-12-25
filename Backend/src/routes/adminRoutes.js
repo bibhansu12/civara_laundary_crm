@@ -13,6 +13,7 @@ router.post('/reset-demo', resetDemoLimiter, admin.reset);
 router.use(authenticate);
 router.get('/backup', requirePermission('settings'), admin.backup);
 router.post('/import', requirePermission('settings'), validateBody(validateImport), admin.restore);
+router.post('/website-prices', requirePermission('settings'), admin.websitePrices);
 router.post('/clear-all', requirePermission('settings'), admin.clear);
 
 export default router;

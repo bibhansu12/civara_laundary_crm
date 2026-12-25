@@ -41,6 +41,12 @@ export function createConfig(env = process.env) {
     },
     corsOrigins: cors === '' || cors === '*' ? '*' : cors.split(',').map((s) => s.trim()).filter(Boolean),
     sessionTtlHours: toPositiveNumber(env.SESSION_TTL_HOURS, 168),
+    // Temporary switch: the app opens without a login screen, signed in as the first owner account.
+    // On by default while sign-in is built separately; set AUTH_DISABLED=false to require a login.
+    authDisabled: String(env.AUTH_DISABLED ?? 'true').trim().toLowerCase() !== 'false',
+    // Shop that receives website pickup requests (login email); empty means the oldest active owner.
+    websiteOwnerEmail: String(env.WEBSITE_OWNER_EMAIL ?? '').trim().toLowerCase(),
+    websiteMaxRequests: toInt(env.WEBSITE_MAX_REQUESTS, 5, 1),
     loginMaxAttempts: toInt(env.LOGIN_MAX_ATTEMPTS, 10, 1),
     loginWindowMs: toInt(env.LOGIN_WINDOW_MINUTES, 10, 1) * 60 * 1000,
     resetMaxRequests: toInt(env.RESET_MAX_REQUESTS, 5, 1),

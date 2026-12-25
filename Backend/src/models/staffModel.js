@@ -1,6 +1,6 @@
 import { str } from '../utils/util.js';
 
-export const STAFF_ROLES = ['owner', 'manager', 'counter', 'operator', 'rider'];
+export const STAFF_ROLES = ['owner', 'manager', 'counter', 'operator', 'rider', 'warehouse', 'washing'];
 export const STAFF_DEFAULTS = {
   role: 'counter',
   phone: '',

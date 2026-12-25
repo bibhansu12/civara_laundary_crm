@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { publicState, backupState } from '../models/stateModel.js';
-import { currentUserId } from '../utils/context.js';
+import { currentActor, currentUserId } from '../utils/context.js';
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
@@ -16,8 +16,10 @@ export function createStateRepository({ database }) {
     getPublicState: () => publicState(database.getState(requireUser())),
     getBackup: () => backupState(database.getState(requireUser())),
     rawState: () => database.getState(requireUser()),
-    mutate: (fn) => database.mutateState(requireUser(), fn),
-    replace: (next) => database.replaceState(requireUser(), next),
+    mutate: (fn) => database.mutateState(requireUser(), fn, currentActor()),
+    replace: (next) => database.replaceState(requireUser(), next, currentActor()),
+    listActivity: (filter) => database.listActivity(requireUser(), filter),
+    getActivity: (id) => database.getActivity(requireUser(), id),
 
     // Explicit workspace helpers (used by admin/reset flows that target a specific account).
     rawStateFor: (userId) => database.getState(userId),

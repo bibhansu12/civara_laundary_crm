@@ -50,7 +50,7 @@ describe('admin-only access', () => {
     assert.equal((await api.post('/api/inventory/inv_1/stock-moves', { qty: 2, reason: 'Purchase' }, admin)).status, 200);
     assert.equal((await api.put('/api/attendance', { staffId: 'stf_op1', date: '2026-01-05', patch: { status: 'present', in: '09:00' } }, admin)).status, 200);
     assert.equal((await api.post('/api/messages', { customerId: 'cus_1', text: 'Hello there', channel: 'whatsapp' }, admin)).status, 201);
-    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Koramangala' } }, admin)).status, 200);
+    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Kalanki, Bafal' } }, admin)).status, 200);
     assert.equal((await api.post('/api/staff', { name: 'New Counter', phone: '9000000000', role: 'counter' }, admin)).status, 201);
     assert.equal((await api.get('/api/admin/backup', admin)).status, 200);
     assert.equal((await api.post('/api/admin/clear-all', {}, admin)).status, 200);
@@ -102,7 +102,7 @@ describe('admin-only access', () => {
     const operator = await api.login('operator-role@civara.com', 'secret1');
     const manager = await api.login('manager-role@civara.com', 'secret1');
 
-    // every role has its own empty workspace (no access to the owner's customers/orders)
+    // every role starts without the owner's customers/orders; riders share the shop but only see their own runs
     for (const token of [counter, rider, operator, manager]) {
       const ws = await getState(api, token);
       assert.equal(ws.customers.length, 0);
@@ -114,12 +114,12 @@ describe('admin-only access', () => {
     assert.equal(counterCustomer.status, 201);
     assert.equal((await api.post('/api/payments', { customerId: counterCustomer.data.id, kind: 'topup', method: 'cash', amount: 50 }, counter)).status, 201);
     assert.equal((await api.post('/api/staff', { name: 'Nope', phone: '9000000101', role: 'counter' }, counter)).status, 403);
-    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Koramangala' } }, counter)).status, 403);
+    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Kalanki, Bafal' } }, counter)).status, 403);
     // the owner's workspace does not see the counter's new customer
     assert.equal((await getState(api, admin)).customers.some((c) => c.phone === '9876500100'), false);
 
-    // rider: delivery/orders module only — no customers, payments, inventory, staff or settings
-    assert.equal((await api.get('/api/orders', rider)).status, 200);
+    // rider: only the rider page — no orders list, customers, payments, inventory, staff or settings
+    assert.equal((await api.get('/api/orders', rider)).status, 403);
     assert.equal((await api.post('/api/customers', { name: 'Nope', phone: '9876500101' }, rider)).status, 403);
     assert.equal((await api.post('/api/staff', { name: 'Nope', phone: '9000000104', role: 'counter' }, rider)).status, 403);
     assert.equal((await api.post('/api/payments', { customerId: 'cus_1', kind: 'topup', method: 'cash', amount: 50 }, rider)).status, 403);
@@ -134,7 +134,7 @@ describe('admin-only access', () => {
     // manager: runs the shop (staff, orders, reports) but has no settings / backup access
     assert.equal((await api.post('/api/staff', { name: 'Manager Hire', phone: '9000000103', role: 'counter' }, manager)).status, 201);
     assert.equal((await api.get('/api/admin/backup', manager)).status, 403);
-    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Koramangala' } }, manager)).status, 403);
+    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Kalanki, Bafal' } }, manager)).status, 403);
   });
 
   test('changing a user role updates their interface and permissions without losing login', async () => {

@@ -7,7 +7,7 @@ import { useUI } from '../context/UIContext';
 import { useAuth } from '../hooks/useAuth';
 import { ATTENDANCE_STATUS, ATTENDANCE_META, ROLE_LABEL } from '../utils/constants';
 import { addDays, dateKey, formatDate, todayKey } from '../utils/format';
-import { downloadCSV } from '../utils/csv';
+import { downloadPDF } from '../utils/pdf';
 
 const nowHHMM = () => {
   const d = new Date();
@@ -46,12 +46,12 @@ export default function AttendancePage() {
   };
 
   const exportMonth = () => {
-    downloadCSV(`attendance-${month}.csv`, staff, [
+    downloadPDF(`attendance-${month}.pdf`, staff, [
       { label: 'Staff', value: (s) => s.name },
       { label: 'Role', value: (s) => ROLE_LABEL[s.role] },
       ...days.map((d) => ({ label: d.slice(8), value: (s) => ({ present: 'P', half: 'H', leave: 'L', absent: 'A' }[rec(s.id, d)?.status] ?? '') })),
       { label: 'Days worked', value: (s) => days.reduce((a, d) => a + ({ present: 1, half: 0.5 }[rec(s.id, d)?.status] ?? 0), 0) },
-    ]);
+    ], { title: 'Attendance', shop: db.settings.shop });
     ui.toast('Attendance exported');
   };
 

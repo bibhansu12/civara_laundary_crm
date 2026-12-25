@@ -31,7 +31,7 @@ describe('admin email auth', () => {
   test('bootstrap returns shop and the demo admin credentials only while unchanged', async () => {
     const r = await api.get('/api/auth/bootstrap');
     assert.equal(r.status, 200);
-    assert.equal(r.data.shop.name, 'Civara Laundry');
+    assert.equal(r.data.shop.name, 'Civara Laundry Express');
     assert.deepEqual(r.data.demo, { email: 'admin@civara.com', password: 'admin123' });
     assert.equal('staff' in r.data, false);
 
@@ -108,7 +108,7 @@ describe('admin email auth', () => {
     // counter permissions: can create customers, cannot manage staff, settings or backups
     assert.equal((await api.post('/api/customers', { name: 'Counter Customer', phone: '9876500011' }, token)).status, 201);
     assert.equal((await api.post('/api/staff', { name: 'Nope', phone: '9123456789', role: 'counter' }, token)).status, 403);
-    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Koramangala' } }, token)).status, 403);
+    assert.equal((await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Kalanki, Bafal' } }, token)).status, 403);
     assert.equal((await api.get('/api/admin/backup', token)).status, 403);
 
     // duplicate login email is rejected (staff + signup)

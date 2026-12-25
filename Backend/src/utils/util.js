@@ -5,14 +5,16 @@ import crypto from 'node:crypto';
 /* ------------------------------------------------------------------ */
 
 export const ORDER_STATUS_KEYS = [
-  'scheduled', 'received', 'washing', 'wash_completed', 'ironing', 'ready', 'out_for_delivery', 'delivered', 'completed', 'cancelled',
+  'scheduled', 'received', 'at_warehouse', 'washing', 'wash_completed', 'ironing', 'ready', 'at_store', 'out_for_delivery', 'delivered', 'completed', 'cancelled',
 ];
 
-export const PAYMENT_METHOD_KEYS = ['cash', 'upi', 'card', 'bank', 'wallet'];
+export const PAYMENT_METHOD_KEYS = ['cash', 'esewa', 'khalti', 'bank', 'wallet'];
 
-export const ROLES = ['owner', 'manager', 'counter', 'operator', 'rider'];
+export const ROLES = ['owner', 'manager', 'counter', 'operator', 'rider', 'warehouse', 'washing'];
+/** Logins that open only the portal of their place, inside the shop's workspace. They never get CRM permissions. */
+export const PLACE_ROLES = ['warehouse', 'washing'];
 
-export const GARMENT_CATEGORIES = ['Men', 'Women', 'Kids', 'Household', 'Shoes & bags'];
+export const GARMENT_CATEGORIES = ['Men', 'Women', 'Kids', 'Household', 'Shoes & bags', 'Hotel'];
 
 export const EXPENSE_CATEGORIES = [
   'Rent', 'Electricity', 'Water', 'Salary', 'Supplies', 'Maintenance', 'Fuel & transport', 'Marketing', 'Miscellaneous',
@@ -41,7 +43,7 @@ export function uid(prefix = 'id') {
 
 export const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
 
-export const formatINR = (value) => `₹${Math.round(Number(value) || 0).toLocaleString('en-IN')}`;
+export const formatMoney = (value) => `Rs ${Math.round(Number(value) || 0).toLocaleString('en-IN')}`;
 
 export function dateKey(value = new Date()) {
   const d = value instanceof Date ? value : new Date(value);
@@ -86,10 +88,23 @@ export function isTimeValue(value) {
 export function hasPermission(staff, settings, key) {
   if (!staff) return false;
   if (staff.role === 'owner') return true;
+  if (PLACE_ROLES.includes(staff.role)) return false;
   const perms = settings?.permissions?.[staff.role] ?? [];
   return perms.includes('*') || perms.includes(key);
 }
 
 export function hasAnyPermission(staff, settings, keys) {
   return keys.some((k) => hasPermission(staff, settings, k));
+}
+
+/**
+ * A time slot as shown to people: 24-hour times get AM / PM ("08:00 – 10:00" reads "8:00 AM – 10:00 AM").
+ * Only for display: orders and settings keep the slot text as saved.
+ */
+export function formatSlot(slot) {
+  if (!slot) return slot ?? '';
+  return String(slot).replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*[ap]\.?\s*m)/gi, (_, h, m) => {
+    const hour = Number(h);
+    return `${hour % 12 || 12}:${m} ${hour < 12 ? 'AM' : 'PM'}`;
+  });
 }

@@ -2,8 +2,10 @@ import { ApiError } from '../utils/errors.js';
 import { ORDER_STATUS_KEYS, PAYMENT_METHOD_KEYS, nowIso, round2, str, uid } from '../utils/util.js';
 import {
   booleanField, clientIdField, dateKeyField, dateTimeField, enumField, has, isPlainObject, optionalNumber, optionalString,
-  requireNumber, requireObject, requireString,
+  piecesField, pickupKgField, requireNumber, requireObject, requireString,
 } from './common.js';
+
+const readCharge = (value, label) => (value === undefined || value === null || value === '' ? null : requireNumber(value, label, { min: 0, max: 100_000 }));
 
 /** Fields a client may change on an order. Whitelisted so totals/history cannot be forged. */
 function validateLeg(raw, label) {
@@ -14,9 +16,27 @@ function validateLeg(raw, label) {
   const slot = optionalString(raw.slot, `${label} slot`, { max: 60 });
   const address = optionalString(raw.address, `${label} address`, { max: 300 });
   const riderId = optionalString(raw.riderId, `${label} rider`, { max: 64 });
-  const leg = { date, slot, address, riderId, done: booleanField(raw.done, `${label} done`, false) };
+  const leg = { date, slot, address, riderId, done: booleanField(raw.done, `${label} done`, false), charge: readCharge(raw.charge, `${label} charge`) };
+  if (label === 'Pickup') {
+    leg.pieces = piecesField(raw.pieces);
+    leg.kg = pickupKgField(raw.kg);
+  }
   if (label === 'Delivery') leg.selfPick = booleanField(raw.selfPick, `${label} self pick`, false);
   return leg;
+}
+
+/** Clothes named inside a by-weight wash: [{ name, qty }]. They have no price. */
+function readLineClothes(raw, n) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw ApiError.badRequest(`Item ${n} clothes must be a list.`);
+  if (raw.length > 50) throw ApiError.badRequest(`Item ${n} has too many kinds of clothes.`);
+  return raw.map((c) => {
+    if (!isPlainObject(c)) throw ApiError.badRequest(`Item ${n} clothes are invalid.`);
+    return {
+      name: requireString(c.name, `Item ${n} clothes name`, { max: 60 }),
+      qty: requireNumber(c.qty, `Item ${n} number of clothes`, { min: 1, max: 10_000, integer: true }),
+    };
+  });
 }
 
 export function validateOrderItems(raw) {
@@ -34,15 +54,21 @@ export function validateOrderItems(raw) {
       throw ApiError.badRequest(`Item ${n} add-ons must be a list.`);
     }
     const addonIds = [...new Set((line.addonIds ?? []).filter((id) => typeof id === 'string' && id.length > 0))];
+    const clothes = weight > 0 ? readLineClothes(line.clothes, n) : [];
+    // Clothes priced by piece may be weighed too. It is only a record and never changes the bill, unlike weight.
+    const kg = weight > 0 ? 0 : round2(optionalNumber(line.kg, `Item ${n} kg`, { min: 0, max: 10_000, fallback: 0 }));
     return {
       id: clientIdField(line.id) ?? uid('ln'),
       serviceId,
       garmentId,
       name: str(line.name).slice(0, 120),
-      qty: round2(qty),
+      // Named clothes decide the piece count, so the two cannot disagree.
+      qty: clothes.length ? clothes.reduce((sum, c) => sum + c.qty, 0) : round2(qty),
       weight: round2(weight),
+      ...(kg > 0 ? { kg } : {}),
       unitPrice: round2(unitPrice),
       addonIds,
+      ...(clothes.length ? { clothes } : {}),
       color: optionalString(line.color, `Item ${n} colour`, { max: 40 }),
       brand: optionalString(line.brand, `Item ${n} brand`, { max: 60 }),
       notes: optionalString(line.notes, `Item ${n} notes`, { max: 300 }),
@@ -55,6 +81,12 @@ function readDeliveryChargeOverride(value) {
   return requireNumber(value, 'Delivery charge', { min: 0, max: 100_000 });
 }
 
+const readExtraCharge = (value) => Math.round(optionalNumber(value, 'Extra service charge', { min: 0, max: 1_000_000, fallback: 0 }));
+const readExtraChargeNote = (value) => optionalString(value, 'Extra service charge reason', { max: 80 });
+
+/** Plan the order is charged to; empty means a normal walk-in bill. */
+const readSubscriptionId = (value) => optionalString(value, 'Subscription', { max: 64 }) || null;
+
 /** Body for POST /api/orders (createOrder draft). */
 export function validateOrderCreate(body) {
   const b = requireObject(body);
@@ -63,14 +95,19 @@ export function validateOrderCreate(body) {
   const items = b.items === undefined ? [] : validateOrderItems(b.items);
   const express = booleanField(b.express, 'Express', false);
   const dueAt = dateTimeField(b.dueAt, 'Due date', { required: true });
-  const status = enumField(b.status ?? 'received', 'order status', ['scheduled', 'received']);
+  const status = enumField(b.status ?? 'received', 'order status', ['scheduled', 'received', 'at_warehouse']);
   const discountType = enumField(b.discountType ?? 'percent', 'discount type', ['percent', 'flat']);
   const discountValue = optionalNumber(b.discountValue, 'Discount value', { min: 0, max: 1_000_000, fallback: 0 });
   const couponCode = optionalString(b.couponCode, 'Coupon code', { max: 40 }).toUpperCase();
   const deliveryChargeOverride = readDeliveryChargeOverride(b.deliveryChargeOverride);
+  const extraCharge = readExtraCharge(b.extraCharge);
+  const extraChargeNote = readExtraChargeNote(b.extraChargeNote);
   const pickup = validateLeg(b.pickup, 'Pickup') ?? null;
   const delivery = validateLeg(b.delivery, 'Delivery') ?? null;
   const notes = optionalString(b.notes, 'Notes', { max: 1000 });
+  const rack = optionalString(b.rack, 'Rack', { max: 20 }).toUpperCase();
+
+  const subscriptionId = readSubscriptionId(b.subscriptionId);
 
   let payment = null;
   if (isPlainObject(b.payment)) {
@@ -85,7 +122,7 @@ export function validateOrderCreate(body) {
   }
   return {
     id, customerId, items, express, dueAt, status, discountType, discountValue, couponCode,
-    deliveryChargeOverride, pickup, delivery, notes, payment,
+    deliveryChargeOverride, extraCharge, extraChargeNote, pickup, delivery, rack, notes, payment, subscriptionId,
   };
 }
 
@@ -101,8 +138,11 @@ export function validateOrderPatch(body) {
   if (has(b, 'discountValue')) out.discountValue = requireNumber(b.discountValue, 'Discount value', { min: 0, max: 1_000_000 });
   if (has(b, 'couponCode')) out.couponCode = optionalString(b.couponCode, 'Coupon code', { max: 40 }).toUpperCase();
   if (has(b, 'deliveryChargeOverride')) out.deliveryChargeOverride = readDeliveryChargeOverride(b.deliveryChargeOverride);
+  if (has(b, 'extraCharge')) out.extraCharge = readExtraCharge(b.extraCharge);
+  if (has(b, 'extraChargeNote')) out.extraChargeNote = readExtraChargeNote(b.extraChargeNote);
   if (has(b, 'pickup')) out.pickup = validateLeg(b.pickup, 'Pickup') ?? null;
   if (has(b, 'delivery')) out.delivery = validateLeg(b.delivery, 'Delivery') ?? null;
+  if (has(b, 'subscriptionId')) out.subscriptionId = readSubscriptionId(b.subscriptionId);
   if (has(b, 'rack')) out.rack = optionalString(b.rack, 'Rack', { max: 20 }).toUpperCase();
   if (has(b, 'notes')) out.notes = optionalString(b.notes, 'Notes', { max: 1000 });
   return out;
@@ -135,6 +175,28 @@ export function validateBulkStatus(body) {
   const b = requireObject(body);
   const { status, note } = validateOrderStatus(b);
   return { ids: readIds(b.ids), status, note };
+}
+
+/** Delivery address per order: { orderId: address }. Orders not named keep their own; an empty address is ignored. */
+function readAddresses(raw, ids) {
+  if (raw === undefined || raw === null) return {};
+  if (!isPlainObject(raw)) throw ApiError.badRequest('Addresses must be an object.');
+  return Object.fromEntries(ids.filter((id) => Object.hasOwn(raw, id))
+    .map((id) => [id, optionalString(raw[id], 'Delivery address', { max: 300 })]).filter(([, address]) => address));
+}
+
+export function validateBulkAssign(body) {
+  const b = requireObject(body);
+  const ids = readIds(b.ids);
+  return {
+    ids,
+    addresses: readAddresses(b.addresses, ids), // used for deliveries only
+    leg: enumField(b.leg, 'run', ['pickup', 'delivery']),
+    // The day and time slot of the run; each order keeps its own when no date is given.
+    date: dateKeyField(b.date, 'Date'),
+    slot: b.date ? optionalString(b.slot, 'Time', { max: 60 }) : '',
+    riderId: requireString(b.riderId, 'Rider', { max: 64 }),
+  };
 }
 
 export function validateCancel(body) {

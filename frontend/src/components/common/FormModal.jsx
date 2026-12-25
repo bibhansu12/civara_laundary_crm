@@ -2,10 +2,13 @@ import { useState } from 'react';
 import { Modal } from './Modal';
 import { Field, Toggle } from './ui';
 
+const OTHER = '__other__';
+
 /**
  * Generic create/edit form.
  * fields: [{ key, label, type: text|number|select|date|time|textarea|toggle|email|tel,
- *            options: [{value,label}] | string[], required, span: 2, hint, placeholder, min, step }]
+ *            options: [{value,label}] | string[], otherOption: label of a last choice that lets
+ *            the user type a value not in the list, required, span: 2, hint, placeholder, min, step }]
  * onSubmit(values) may return an error string (keeps the dialog open) or nothing.
  */
 export default function FormModal({ title, subtitle, fields, initial = {}, submitLabel = 'Save', onSubmit, onClose, size = 'md' }) {
@@ -18,6 +21,7 @@ export default function FormModal({ title, subtitle, fields, initial = {}, submi
   });
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState('');
+  const [typing, setTyping] = useState({}); // select fields where "other" is chosen
 
   const set = (key, value) => {
     setValues((v) => ({ ...v, [key]: value }));
@@ -73,15 +77,27 @@ export default function FormModal({ title, subtitle, fields, initial = {}, submi
             return <div key={f.key} className={f.span === 2 ? 'span-2' : ''}>{control}</div>;
           }
           if (f.type === 'select') {
-            control = (
-              <select className="input" {...common}>
+            const pick = (e) => {
+              const other = e.target.value === OTHER;
+              setTyping((t) => ({ ...t, [f.key]: other }));
+              set(f.key, other ? '' : e.target.value);
+            };
+            const select = (
+              <select className="input" {...common} value={typing[f.key] ? OTHER : values[f.key]} onChange={pick}>
                 {f.placeholderOption && <option value="">{f.placeholderOption}</option>}
                 {f.options.map((o) => {
                   const opt = typeof o === 'string' ? { value: o, label: o } : o;
                   return <option key={opt.value} value={opt.value}>{opt.label}</option>;
                 })}
+                {f.otherOption && <option value={OTHER}>{f.otherOption}</option>}
               </select>
             );
+            control = typing[f.key] ? (
+              <div className="form-stack">
+                {select}
+                <input className="input" {...common} id={`${id}-other`} aria-label={f.label.replace(' *', '')} maxLength={f.maxLength} autoFocus />
+              </div>
+            ) : select;
           } else if (f.type === 'textarea') {
             control = <textarea className="input textarea" rows={f.rows ?? 3} {...common} />;
           } else {

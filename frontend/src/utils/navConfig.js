@@ -1,9 +1,9 @@
 ﻿import {
-  LayoutDashboard, PlusCircle, ShoppingBag, Users, Truck, Shirt, UserCog, CalendarCheck,
-  ListChecks, Wallet, Receipt, BarChart3, Settings, MessageCircle, Boxes,
+  LayoutDashboard, PlusCircle, ShoppingBag, Users, Shirt, UserCog, CalendarCheck,
+  ListChecks, Wallet, Receipt, BarChart3, Settings, Boxes, Repeat, Bike, PhoneCall, History, Smartphone, Warehouse, WashingMachine,
 } from 'lucide-react';
 
-// `key` doubles as the permission key (see PERMISSION_KEYS). badgeKey maps to live counts in the layout.
+// `key` doubles as the permission key (see PERMISSION_KEYS) unless `permission` is set. badgeKey maps to live counts in the layout.
 export const navSections = [
   {
     title: null,
@@ -16,9 +16,13 @@ export const navSections = [
     title: 'Operations',
     items: [
       { key: 'orders', label: 'Orders', path: '/orders', icon: ShoppingBag, badgeKey: 'overdue' },
-      { key: 'delivery', label: 'Pickup & delivery', path: '/delivery', icon: Truck, badgeKey: 'runs' },
+      { key: 'warehouse', permission: 'orders', label: 'Warehouse', path: '/warehouse', icon: Warehouse },
+      { key: 'washing', permission: 'orders', label: 'Washing', path: '/washing', icon: WashingMachine },
+      { key: 'rider', permission: 'rider', label: 'Riders', path: '/rider', icon: Bike, badgeKey: 'runs' },
+      { key: 'portals', permission: 'orders', label: 'Portals', path: '/portal', icon: Smartphone },
       { key: 'customers', label: 'Customers', path: '/customers', icon: Users },
-      { key: 'messages', label: 'Messages', path: '/messages', icon: MessageCircle, badgeKey: 'messages' },
+      { key: 'calls', permission: 'customers', label: 'Calls', path: '/calls', icon: PhoneCall },
+      { key: 'subscriptions', permission: 'customers', label: 'Subscriptions', path: '/subscriptions', icon: Repeat },
     ],
   },
   {
@@ -42,6 +46,7 @@ export const navSections = [
       { key: 'payments', label: 'Payments & dues', path: '/payments', icon: Wallet },
       { key: 'expenses', label: 'Expenses', path: '/expenses', icon: Receipt },
       { key: 'reports', label: 'Reports', path: '/reports', icon: BarChart3 },
+      { key: 'activity', permission: 'reports', label: 'Activity', path: '/activity', icon: History },
     ],
   },
   {

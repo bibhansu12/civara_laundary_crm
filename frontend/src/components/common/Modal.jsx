@@ -34,17 +34,17 @@ function useBodyLock(open) {
 
 const labelOf = (title) => (typeof title === 'string' ? title : undefined);
 
-export function Modal({ open, onClose, title, subtitle, size = 'md', children, footer, className = '' }) {
+export function Modal({ open, onClose, title, subtitle, size = 'md', children, footer, className = '', autoFocus = true }) {
   const overlayRef = useRef(null);
   const ref = useRef(null);
   useEscape(open, onClose, overlayRef);
   useBodyLock(open);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !autoFocus) return;
     const el = ref.current?.querySelector('input:not([type=hidden]):not([type=checkbox]), select, textarea');
     el?.focus();
-  }, [open]);
+  }, [open, autoFocus]);
 
   if (!open) return null;
   return createPortal(

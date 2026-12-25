@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS } from '../data/seed';
-import { computeTotals } from '../utils/pricing';
-import { uid } from '../utils/format';
+import { computeTotals, tripKey, tripOptions } from '../utils/pricing';
+import { dateKey, uid } from '../utils/format';
+import { subscriptionUsage } from '../utils/subscriptions';
+import { canAssignRider, customerIds } from '../utils/constants';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut, getToken } from '../services/api';
 
 export const StoreContext = createContext(null);
@@ -15,6 +17,8 @@ export function createEmptyDb() {
     garments: [],
     addons: [],
     coupons: [],
+    plans: [],
+    subscriptions: [],
     customers: [],
     staff: [],
     orders: [],
@@ -26,6 +30,9 @@ export function createEmptyDb() {
     tasks: [],
     messages: [],
     notifications: [],
+    pickupRequests: [],
+    warehouseTrips: [],
+    riderEarnings: [],
   };
 }
 
@@ -33,24 +40,34 @@ const catalogOf = (db) => ({ services: db.services, addons: db.addons, billing: 
 
 function recalc(db, order) {
   const coupon = order.couponCode ? db.coupons.find((c) => c.code === order.couponCode) : null;
+  const sub = order.subscriptionId ? db.subscriptions.find((s) => s.id === order.subscriptionId) : null;
   order.totals = computeTotals(order.items, catalogOf(db), {
     express: order.express,
     discountType: order.discountType,
     discountValue: order.discountValue,
     coupon,
-    deliveryCharge: order.deliveryChargeOverride,
-    hasDelivery: Boolean(order.delivery || order.pickup),
+    extraCharge: order.extraCharge,
+    plan: sub ? subscriptionUsage(sub, db.orders, order.id) : null,
+    ...tripOptions(order),
   });
   order.total = order.totals.total;
 }
+
+/** Voiding the sale payment undoes the plan; voiding money paid later only reopens its balance. */
+export const undoesPlan = (p, payments) => p.kind === 'subscription' && !p.installment
+  && !payments.some((x) => x.id !== p.id && x.kind === 'subscription' && x.subscriptionId === p.subscriptionId);
 
 const apiPathFor = (col) => (col === 'staff' ? '/staff' : `/${col}`);
 
 // Order fields that change the bill; mirrors PRICING_ORDER_FIELDS on the backend.
 const ORDER_PRICING_FIELDS = [
   'customerId', 'items', 'express', 'discountType', 'discountValue', 'couponCode',
-  'deliveryChargeOverride', 'pickup', 'delivery',
+  'deliveryChargeOverride', 'extraCharge', 'pickup', 'delivery', 'subscriptionId',
 ];
+
+/** A new rider, date or address never changes the bill; adding or removing a run or its charge does. */
+const changesBill = (patch, before, order) => ORDER_PRICING_FIELDS.some((field) => field in patch
+  && (['pickup', 'delivery'].includes(field) ? before !== tripKey(order) : true));
 
 export function StoreProvider({ children }) {
   const [db, setDbState] = useState(createEmptyDb);
@@ -64,6 +81,7 @@ export function StoreProvider({ children }) {
   const failedRef = useRef(false);
   const syncingRef = useRef(false);
   const notifySyncRef = useRef(false);
+  const writesRef = useRef(0); // counts every write, so a slow refresh never overwrites a newer change
 
   const setDb = useCallback((next) => {
     const value = typeof next === 'function' ? next(dbRef.current) : next;
@@ -94,7 +112,7 @@ export function StoreProvider({ children }) {
     }
   }, [setDb]);
 
-  // Server-generated notifications (order ready, pickup booked, low stock)
+  // Server-generated notifications (new order, money received, order ready, low stock)
   // carry server ids, so refresh the list once writes settle instead of
   // inventing ids the mark-read endpoint would not recognise.
   const refreshNotifications = useCallback(async () => {
@@ -122,6 +140,7 @@ export function StoreProvider({ children }) {
 
   const enqueue = useCallback((task, { notifications = false } = {}) => {
     queuedRef.current += 1;
+    writesRef.current += 1;
     queueRef.current = queueRef.current.then(async () => {
       try {
         await task();
@@ -156,6 +175,18 @@ export function StoreProvider({ children }) {
     }
   }, [setDb]);
 
+  /** Quietly fetch changes from other devices; skipped while this device has writes of its own. */
+  const refresh = useCallback(async () => {
+    if (!getToken() || syncingRef.current || queuedRef.current > 0) return;
+    const writes = writesRef.current;
+    try {
+      const state = await apiGet('/state');
+      if (getToken() && writes === writesRef.current && !failedRef.current) setDb(state);
+    } catch {
+      // Offline for a moment: the next refresh tries again.
+    }
+  }, [setDb]);
+
   const resetState = useCallback(() => {
     failedRef.current = false;
     notifySyncRef.current = false;
@@ -174,13 +205,13 @@ export function StoreProvider({ children }) {
   const actions = useMemo(() => {
     const by = () => actorRef.current ?? null;
 
-    const applyPayment = (d, { id = uid('pay'), orderId = null, customerId, amount, method, note = '', kind = 'order' }) => {
+    const applyPayment = (d, { id = uid('pay'), orderId = null, customerId, amount, method, note = '', kind = 'order', subscriptionId = null, heldBy = null }) => {
       const value = Math.round(Number(amount));
       if (!value || value <= 0) return null;
       const customer = d.customers.find((c) => c.id === customerId);
       if (method === 'wallet' && customer) customer.wallet = Math.max(0, Number(customer.wallet || 0) - value);
       if (kind === 'topup' && customer) customer.wallet = Number(customer.wallet || 0) + value;
-      const payment = { id, orderId: orderId || null, customerId, amount: value, method, at: new Date().toISOString(), note, by: by(), kind };
+      const payment = { id, orderId: orderId || null, ...(kind === 'subscription' ? { subscriptionId, installment: true } : {}), customerId, amount: value, method, at: new Date().toISOString(), note, by: by(), kind, ...(heldBy ? { heldBy } : {}) };
       d.payments.unshift(payment);
       if (orderId) {
         const order = d.orders.find((o) => o.id === orderId);
@@ -195,6 +226,7 @@ export function StoreProvider({ children }) {
       order.status = status;
       order.history.push({ at: new Date().toISOString(), status, by: by(), note });
       if (from === 'scheduled' && order.pickup) order.pickup.done = true;
+      if (from === 'cancelled' && order.subscriptionId) recalc(d, order);
       if (status === 'delivered' || status === 'completed') {
         if (order.delivery) order.delivery.done = true;
         order.rack = '';
@@ -209,6 +241,7 @@ export function StoreProvider({ children }) {
     return {
       setActor: (staffId) => { actorRef.current = staffId; },
       reload,
+      refresh,
       resetState,
       flush,
 
@@ -237,8 +270,9 @@ export function StoreProvider({ children }) {
         const result = mutate((d) => {
           const item = d[col].find((x) => x.id === id);
           if (!item) return undefined;
+          const before = tripKey(item);
           Object.assign(item, optimistic);
-          if (col === 'orders' && ORDER_PRICING_FIELDS.some((field) => field in (effective ?? {}))) recalc(d, item);
+          if (col === 'orders' && changesBill(effective ?? {}, before, item)) recalc(d, item);
           if (col === 'staff' && item.email === '') {
             delete item.email;
             delete item.passwordHash;
@@ -267,7 +301,7 @@ export function StoreProvider({ children }) {
       },
 
       // draft: { customerId, items, express, dueAt, discountType, discountValue, couponCode,
-      //          deliveryChargeOverride, pickup, delivery, notes, status, payment: {amount, method} }
+      //          deliveryChargeOverride, extraCharge, extraChargeNote, pickup, delivery, rack, notes, status, payment: {amount, method} }
       createOrder: (draft) => {
         const orderId = uid('ord');
         const payAmount = Number(draft.payment?.amount || 0);
@@ -280,6 +314,7 @@ export function StoreProvider({ children }) {
             id: orderId,
             number: `${d.settings.billing.prefix}-${n}`,
             customerId: draft.customerId,
+            subscriptionId: draft.subscriptionId ?? null,
             createdAt: new Date().toISOString(),
             dueAt: draft.dueAt,
             status,
@@ -292,9 +327,11 @@ export function StoreProvider({ children }) {
             discountValue: Number(draft.discountValue || 0),
             couponCode: draft.couponCode ?? '',
             deliveryChargeOverride: draft.deliveryChargeOverride ?? null,
+            extraCharge: Number(draft.extraCharge || 0),
+            extraChargeNote: draft.extraChargeNote ?? '',
             pickup: draft.pickup ? structuredClone(draft.pickup) : null,
             delivery: draft.delivery ? structuredClone(draft.delivery) : null,
-            rack: '',
+            rack: draft.rack ?? '',
             notes: draft.notes ?? '',
             history: [{ at: new Date().toISOString(), status, by: by(), note: status === 'scheduled' ? 'Pickup booked' : 'Order created at counter' }],
             createdBy: by(),
@@ -316,6 +353,7 @@ export function StoreProvider({ children }) {
         const body = {
           id: orderId,
           customerId: draft.customerId,
+          subscriptionId: draft.subscriptionId ?? null,
           items: draft.items ?? [],
           express: Boolean(draft.express),
           dueAt: draft.dueAt,
@@ -324,12 +362,15 @@ export function StoreProvider({ children }) {
           discountValue: Number(draft.discountValue || 0),
           couponCode: draft.couponCode ?? '',
           deliveryChargeOverride: draft.deliveryChargeOverride ?? null,
+          extraCharge: Number(draft.extraCharge || 0),
+          extraChargeNote: draft.extraChargeNote ?? '',
           pickup: draft.pickup ?? null,
           delivery: draft.delivery ?? null,
+          rack: draft.rack ?? '',
           notes: draft.notes ?? '',
           payment: payId ? { id: payId, amount: payAmount, method: draft.payment.method } : null,
         };
-        enqueue(() => apiPost('/orders', body), { notifications: status === 'scheduled' });
+        enqueue(() => apiPost('/orders', body), { notifications: true });
         return order;
       },
 
@@ -361,6 +402,35 @@ export function StoreProvider({ children }) {
           ids.forEach((id) => setStatus(d, d.orders.find((o) => o.id === id), status, note));
         });
         enqueue(() => apiPost('/orders/bulk-status', { ids, status, note }), { notifications: status === 'ready' });
+      },
+
+      /** Give one rider the pickup or delivery ('pickup' | 'delivery') of many orders; when: { date, slot }, else each keeps its own. */
+      assignRiders: (ids, leg, riderId, when, addresses = {}) => {
+        mutate((d) => {
+          ids.forEach((id) => {
+            const order = d.orders.find((o) => o.id === id);
+            if (!order || !canAssignRider(order, leg)) return;
+            const before = tripKey(order);
+            if (!order[leg]) {
+              order.delivery = {
+                date: dateKey(order.dueAt), slot: d.settings.slots?.[0] ?? '', address: d.customers.find((c) => c.id === order.customerId)?.address ?? '',
+                riderId: '', selfPick: false, done: false,
+              };
+            }
+            if (order[leg].riderId === riderId && (!when || (order[leg].date === when.date && (order[leg].slot ?? '') === when.slot))) {
+              if (leg === 'delivery' && addresses[id]) order.delivery.address = addresses[id];
+              return;
+            }
+            if (leg === 'delivery' && order.delivery.selfPick) {
+              order.delivery.selfPick = false;
+              order.delivery.address ||= d.customers.find((c) => c.id === order.customerId)?.address ?? '';
+            }
+            Object.assign(order[leg], { ...when, riderId, assignedAt: new Date().toISOString(), acceptedAt: null, rejected: undefined });
+            if (leg === 'delivery' && addresses[id]) order.delivery.address = addresses[id];
+            if (before !== tripKey(order)) recalc(d, order);
+          });
+        });
+        enqueue(() => apiPost('/orders/bulk-assign', { ids, leg, riderId, ...when, addresses }));
       },
 
       cancelOrder: (id, reason) => {
@@ -399,7 +469,8 @@ export function StoreProvider({ children }) {
 
       recordPayment: (payment) => {
         const id = uid('pay');
-        const kind = payment.kind === 'topup' ? 'topup' : 'order';
+        const kind = ['topup', 'subscription'].includes(payment.kind) ? payment.kind : 'order';
+        const subscriptionId = kind === 'subscription' ? payment.subscriptionId : null;
         const amount = Math.round(Number(payment.amount));
         const result = mutate((d) => applyPayment(d, {
           id,
@@ -409,17 +480,21 @@ export function StoreProvider({ children }) {
           method: payment.method,
           note: payment.note ?? '',
           kind,
+          subscriptionId,
+          heldBy: payment.heldBy ?? null,
         }));
         if (!result) return null;
         enqueue(() => apiPost('/payments', {
           id,
           kind,
           orderId: kind === 'order' ? payment.orderId : null,
+          ...(subscriptionId ? { subscriptionId } : {}),
           customerId: payment.customerId,
           amount,
           method: payment.method,
           note: payment.note ?? '',
-        }));
+          ...(payment.heldBy ? { heldBy: payment.heldBy } : {}),
+        }), { notifications: true });
         return result;
       },
 
@@ -433,6 +508,12 @@ export function StoreProvider({ children }) {
             if (order) order.paid = Math.max(0, Number(order.paid || 0) - p.amount);
           }
           if (customer && p.method === 'wallet') customer.wallet = Number(customer.wallet || 0) + p.amount;
+          if (undoesPlan(p, d.payments)) {
+            d.subscriptions.forEach((s) => {
+              if (s.id === p.subscriptionId) s.status = 'cancelled';
+              else if (s.endedBy === p.subscriptionId) s.status = 'active';
+            });
+          }
           if (customer && p.kind === 'topup') customer.wallet = Math.max(0, Number(customer.wallet || 0) - p.amount);
           d.payments = d.payments.filter((x) => x.id !== id);
         });
@@ -441,6 +522,8 @@ export function StoreProvider({ children }) {
 
       deleteCustomer: (id) => {
         mutate((d) => {
+          d.subscriptions = d.subscriptions.filter((s) => s.customerId !== id);
+          d.orders = d.orders.filter((o) => o.customerId !== id);
           d.customers = d.customers.filter((c) => c.id !== id);
           d.messages = d.messages.filter((m) => m.customerId !== id);
         });
@@ -477,27 +560,6 @@ export function StoreProvider({ children }) {
         return result;
       },
 
-      sendMessage: (customerId, text, channel = 'whatsapp') => {
-        mutate((d) => {
-          d.messages.push({ id: uid('msg'), customerId, direction: 'out', text, at: new Date().toISOString(), read: true, channel });
-        });
-        enqueue(() => apiPost('/messages', { customerId, text, channel, direction: 'out' }));
-      },
-
-      receiveMessage: (customerId, text, channel = 'whatsapp') => {
-        mutate((d) => {
-          d.messages.push({ id: uid('msg'), customerId, direction: 'in', text, at: new Date().toISOString(), read: false, channel });
-        });
-        enqueue(() => apiPost('/messages', { customerId, text, channel, direction: 'in' }));
-      },
-
-      markThreadRead: (customerId) => {
-        mutate((d) => {
-          d.messages.forEach((m) => { if (m.customerId === customerId) m.read = true; });
-        });
-        enqueue(() => apiPost('/messages/read-thread', { customerId }));
-      },
-
       markNotification: (id) => {
         mutate((d) => {
           const n = d.notifications.find((x) => x.id === id);
@@ -514,6 +576,118 @@ export function StoreProvider({ children }) {
       clearNotifications: () => {
         mutate((d) => { d.notifications = []; });
         enqueue(() => apiDelete('/notifications'));
+      },
+
+      // Plans are money up front, so these wait for the server instead of updating optimistically.
+      createSubscription: async (draft) => {
+        await flush();
+        const body = { id: uid('sub'), paymentId: uid('pay'), ...draft };
+        try {
+          await apiPost('/subscriptions', body);
+        } catch (err) {
+          // Same id again: an earlier try was saved but its answer was lost.
+          if (!(err.status === 409 && /this id already exists/.test(err.message))) throw err;
+        }
+        const state = await reload();
+        return { payment: state?.payments.find((p) => p.subscriptionId === body.id) ?? null };
+      },
+
+      updateSubscriptionPrice: async (id, price) => {
+        await flush();
+        await apiPatch(`/subscriptions/${encodeURIComponent(id)}`, { price });
+        await reload();
+      },
+
+      // Runs are confirmed by the server first: cash is involved and riders may be on weak signal.
+      riderAction: async (orderId, action, body) => {
+        await flush();
+        await apiPost(`/rider/orders/${encodeURIComponent(orderId)}/${action}`, body ?? {});
+        await reload();
+      },
+
+      /** Give one rider many orders to carry; direction: a key of TRIP_FROM; when: { date, time } the rider should go. */
+      assignTrip: async (ids, direction, riderId, when = {}) => {
+        await flush();
+        const result = await apiPost('/warehouse-trips', { ids, direction, riderId, ...when });
+        await reload();
+        return result;
+      },
+
+      cancelTrip: async (id) => {
+        await flush();
+        await apiDelete(`/warehouse-trips/${encodeURIComponent(id)}`);
+        await reload();
+      },
+
+      /** answer: 'accept' or 'reject'; work: { trips, pickups, deliveries, tasks, reason? } with ids. */
+      answerWork: async (answer, work) => {
+        await flush();
+        const result = await apiPost(`/rider/${answer}`, work);
+        await reload();
+        return result;
+      },
+
+      /** items: [{ orderId, pieces }] the rider brought. Returns the finished trip. */
+      dropTrip: async (id, items) => {
+        await flush();
+        const trip = await apiPost(`/rider/trips/${encodeURIComponent(id)}/drop`, { items });
+        await reload();
+        return trip;
+      },
+
+      finishTask: async (id) => {
+        await flush();
+        await apiPost(`/rider/tasks/${encodeURIComponent(id)}/done`, {});
+        await reload();
+      },
+
+      /** A step of the warehouse or washing portal; path: '<place>/...'. Without a body it is a DELETE. */
+      portalAction: async (path, body = null) => {
+        await flush();
+        const result = await (body ? apiPost(`/portal/${path}`, body) : apiDelete(`/portal/${path}`));
+        await reload();
+        return result;
+      },
+
+      /** kind: 'pickups' or 'deliveries'. Returns the order. */
+      addRiderRun: async (kind, body) => {
+        await flush();
+        const order = await apiPost(`/rider/${kind}`, body);
+        await reload();
+        return order;
+      },
+
+      receiveRiderCash: async (riderId, paymentIds) => {
+        await flush();
+        await apiPost('/payments/handover', { riderId, paymentIds });
+        await reload();
+      },
+
+      /** orders: [{ orderId, amount }], the money a rider gives the shop. */
+      receiveFromRider: async (riderId, method, orders) => {
+        await flush();
+        await apiPost('/payments/from-rider', { riderId, method, orders });
+        await reload();
+      },
+
+      /** path: 'rates', 'riders/<id>' or, with correct, 'earnings/<id>'. */
+      saveRiderPay: async (path, body, correct = false) => {
+        await flush();
+        const result = await (correct ? apiPatch : apiPut)(`/rider-pay/${path}`, body);
+        await reload();
+        return result;
+      },
+
+      cancelSubscription: async (id, reason) => {
+        await flush();
+        await apiPost(`/subscriptions/${encodeURIComponent(id)}/cancel`, { reason });
+        await reload();
+      },
+
+      applyWebsitePrices: async () => {
+        await flush();
+        await apiPost('/admin/website-prices', {});
+        await reload();
       },
 
       resetDemo: async () => {
@@ -540,9 +714,27 @@ export function StoreProvider({ children }) {
         if (!state) throw new Error('Backup imported, but refreshing the screen failed. Reload the page.');
       },
     };
-  }, [enqueue, flush, mutate, reload, resetState]);
+  }, [enqueue, flush, mutate, refresh, reload, resetState]);
 
-  const value = useMemo(() => ({ db, ...actions }), [db, actions]);
+  // What every screen and print shows for an order: its customer's ID, the same on all their orders.
+  // Reads the latest data, so it also works for an order created a moment ago.
+  const orderCode = useMemo(() => {
+    let source = null;
+    let ids = null;
+    return (order) => {
+      if (!order) return '';
+      const latest = dbRef.current;
+      if (source !== latest) {
+        source = latest;
+        ids = customerIds(latest.customers, latest.subscriptions);
+      }
+      return ids.get(order.customerId) ?? order.number;
+    };
+    // A new function when these change, so lists built with it are rebuilt.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [db.customers, db.subscriptions]);
+
+  const value = useMemo(() => ({ db, orderCode, ...actions }), [db, orderCode, actions]);
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 

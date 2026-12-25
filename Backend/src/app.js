@@ -43,7 +43,7 @@ export function createApp({ config: cfg = config, log = console } = {}) {
     });
   }
 
-  // Errors (must be last) -> JSON { message }
+  
   app.use(errorHandler);
   if (log !== console) app.locals.log = log;
   return app;

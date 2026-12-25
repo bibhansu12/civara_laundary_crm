@@ -18,6 +18,7 @@ export function getBootstrap() {
   return {
     shop: structuredClone(DEFAULT_SETTINGS.shop),
     demo: demo ? { email: DEMO_ADMIN_EMAIL, password: DEMO_ADMIN_PASSWORD } : null,
+    authDisabled: config.authDisabled,
   };
 }
 
@@ -63,6 +64,16 @@ export async function login({ email, password }) {
   }
   if (!user.active) throw new ApiError(403, 'This account is not active.');
   return startSession(user);
+}
+
+/** Passwordless session for the oldest active owner; only available while AUTH_DISABLED=true. */
+export async function autoLogin() {
+  if (!config.authDisabled) throw ApiError.forbidden('Please sign in to continue.');
+  const owner = stateRepository.listUsers()
+    .filter((u) => u.active && u.role === 'owner')
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0];
+  if (!owner) throw ApiError.notFound('No active owner account found.');
+  return startSession(owner);
 }
 
 export async function logout(token) {

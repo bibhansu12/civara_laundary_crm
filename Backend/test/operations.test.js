@@ -193,18 +193,17 @@ describe('messages and notifications', () => {
 });
 
 describe('settings', () => {
-  test('patch shop and billing sections, including tax toggles', async () => {
+  test('patch shop and billing sections', async () => {
     const shop = await api.patch('/api/settings', { section: 'shop', patch: { branch: 'Indiranagar', openAt: '08:30' } }, owner);
     assert.equal(shop.status, 200);
     assert.equal(shop.data.shop.branch, 'Indiranagar');
     assert.equal(shop.data.shop.openAt, '08:30');
-    assert.equal(shop.data.shop.name, 'Civara Laundry');
+    assert.equal(shop.data.shop.name, 'Civara Laundry Express');
 
-    const billing = await api.patch('/api/settings', { section: 'billing', patch: { prefix: 'civ', taxEnabled: false, taxRate: 5, deliveryCharge: 60, freeDeliveryAbove: 1000 } }, owner);
+    const billing = await api.patch('/api/settings', { section: 'billing', patch: { prefix: 'civ', deliveryCharge: 60, deliveryRule: 'amount', freeDeliveryAbove: 1000 } }, owner);
     assert.equal(billing.status, 200);
     assert.equal(billing.data.billing.prefix, 'CIV');
-    assert.equal(billing.data.billing.taxEnabled, false);
-    assert.equal(billing.data.billing.taxRate, 5);
+    assert.equal('taxEnabled' in billing.data.billing, false);
     assert.equal(billing.data.billing.nextNumber >= 1001, true);
 
     const order = await api.post('/api/orders', {
@@ -214,9 +213,8 @@ describe('settings', () => {
     }, owner);
     assert.equal(order.status, 201);
     assert.match(order.data.number, /^CIV-\d+$/);
-    // tax disabled: subtotal 240 + delivery 60 = 300, no tax
+    // subtotal 240 + delivery 60 = 300
     assert.equal(order.data.totals.delivery, 60);
-    assert.equal(order.data.totals.tax, 0);
     assert.equal(order.data.total, 300);
   });
 
@@ -256,9 +254,9 @@ describe('settings', () => {
     assert.equal((await patch({ section: 'slots', patch: 'morning' })).status, 400);
     assert.equal((await patch({ section: 'shop', patch: { name: '   ' } })).status, 400);
     assert.equal((await patch({ section: 'shop', patch: { pinHash: 'x' } })).status, 400);
-    assert.equal((await patch({ section: 'billing', patch: { taxRate: 150 } })).status, 400);
+    assert.equal((await patch({ section: 'billing', patch: { expressPct: 150 } })).status, 400);
     assert.equal((await patch({ section: 'billing', patch: { nextNumber: 0 } })).status, 400);
-    assert.equal((await patch({ section: 'billing', patch: { taxEnabled: 'yes' } })).status, 400);
+    assert.equal((await patch({ section: 'billing', patch: { taxEnabled: true } })).status, 400);
     assert.equal((await patch({ section: 'billing', patch: { prefix: '' } })).status, 400);
     assert.equal((await patch({ section: 'templates', patch: { ready: '' } })).status, 400);
     assert.equal((await patch({ section: 'templates', patch: { unknown: 'x' } })).status, 400);
@@ -289,7 +287,7 @@ describe('admin: backup, import, clear, reset', () => {
     assert.deepEqual(imp.data, { ok: true });
 
     const state = await getState(api, owner);
-    assert.equal(state.settings.shop.name, 'Civara Laundry');
+    assert.equal(state.settings.shop.name, 'Civara Laundry Express');
     assert.equal(state.customers.some((c) => c.id === 'cus_after_backup'), false);
     assert.equal(state.orders.length, data.orders.length);
 
@@ -396,7 +394,7 @@ describe('admin: backup, import, clear, reset', () => {
     assert.ok(state.orders.length > 0);
     assert.ok(state.customers.length > 0);
     assert.equal(state.settings.billing.nextNumber > 1001, true);
-    assert.equal(state.settings.shop.name, 'Civara Laundry');
+    assert.equal(state.settings.shop.name, 'Civara Laundry Express');
     assert.equal((await api.post('/api/auth/login', { email: 'admin@civara.com', password: 'admin123' })).status, 200);
     assert.deepEqual((await api.get('/api/auth/bootstrap')).data.demo, { email: 'admin@civara.com', password: 'admin123' });
   });
@@ -407,7 +405,7 @@ describe('persistence', () => {
     const settingsRows = await queryDb(`SELECT data FROM settings WHERE user_id = 'stf_owner'`);
     assert.equal(settingsRows.length, 1);
     const settings = JSON.parse(settingsRows[0].data);
-    assert.equal(settings.shop.name, 'Civara Laundry');
+    assert.equal(settings.shop.name, 'Civara Laundry Express');
     const sessionRows = await queryDb('SELECT token_hash, staff_id, expires_at FROM sessions');
     assert.ok(sessionRows.length >= 1);
     assert.ok(sessionRows.every((s) => typeof s.token_hash === 'string' && s.token_hash.length === 64));

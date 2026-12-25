@@ -1,6 +1,7 @@
 ﻿import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import { getState, startTestServer } from './helpers.js';
+import { customerIds } from '../src/utils/customerIds.js';
+import { getState, startTestServer, useTestBilling, riderToken } from './helpers.js';
 
 let ctx;
 let api;
@@ -33,6 +34,7 @@ after(async () => {
 beforeEach(async () => {
   await api.post('/api/admin/reset-demo', {});
   token = await api.login();
+  await useTestBilling(api, token);
 });
 
 describe('orders', () => {
@@ -47,11 +49,10 @@ describe('orders', () => {
     assert.equal(order.status, 'received');
     assert.equal(order.createdBy, 'stf_owner');
     assert.equal(order.paid, 0);
-    // subtotal 495, no delivery/pickup, tax 18% -> round(89.1) = 89
+    // subtotal 495, no delivery/pickup
     assert.equal(order.totals.subtotal, 495);
     assert.equal(order.totals.delivery, 0);
-    assert.equal(order.totals.tax, 89);
-    assert.equal(order.total, 584);
+    assert.equal(order.total, 495);
     assert.equal(order.history.length, 1);
     assert.deepEqual(
       { status: order.history[0].status, by: order.history[0].by, note: order.history[0].note },
@@ -70,10 +71,9 @@ describe('orders', () => {
     });
     const r = await api.post('/api/orders', draft, token);
     assert.equal(r.status, 201);
-    // taxable 495 + 40 delivery = 535; tax round(96.3) = 96; total 631
+    // amount 495 + 40 delivery = 535; total 535
     assert.equal(r.data.totals.delivery, 40);
-    assert.equal(r.data.totals.tax, 96);
-    assert.equal(r.data.total, 631);
+    assert.equal(r.data.total, 535);
     assert.equal(r.data.paid, 200);
 
     const state = await getState(api, token);
@@ -85,7 +85,7 @@ describe('orders', () => {
   });
 
   test('draft payment is capped at the order total', async () => {
-    const r = await api.post('/api/orders', basicDraft({ payment: { amount: 99999, method: 'upi' } }), token);
+    const r = await api.post('/api/orders', basicDraft({ payment: { amount: 99999, method: 'bank' } }), token);
     assert.equal(r.status, 201);
     assert.equal(r.data.paid, r.data.total);
     const state = await getState(api, token);
@@ -94,15 +94,29 @@ describe('orders', () => {
 
   test('express surcharge and coupon discounts are applied', async () => {
     const express = await api.post('/api/orders', basicDraft({ express: true }), token);
-    // express round(495 * 50%) = 248; taxable 743; tax round(133.74) = 134; total 877
+    // express round(495 * 50%) = 248; amount 743; total 743
     assert.equal(express.data.totals.express, 248);
-    assert.equal(express.data.total, 877);
+    assert.equal(express.data.total, 743);
 
     const coupon = await api.post('/api/orders', basicDraft({ couponCode: 'welcome20' }), token);
-    // code normalised to WELCOME20; 20% of 495 = 99 (max 200); taxable 396; tax round(71.28) = 71; total 467
+    // code normalised to WELCOME20; 20% of 495 = 99 (max 200); amount 396; total 396
     assert.equal(coupon.data.couponCode, 'WELCOME20');
     assert.equal(coupon.data.totals.discount, 99);
-    assert.equal(coupon.data.total, 467);
+    assert.equal(coupon.data.total, 396);
+  });
+
+  test('extra service charge is added after discounts, can be edited, and rejects negatives', async () => {
+    const r = await api.post('/api/orders', basicDraft({ extraCharge: 120, extraChargeNote: ' Stain removal ', couponCode: 'welcome20' }), token);
+    assert.equal(r.status, 201);
+    // 495 - 99 coupon + 120 extra = 516
+    assert.deepEqual([r.data.totals.discount, r.data.totals.extra, r.data.total, r.data.extraChargeNote], [99, 120, 516, 'Stain removal']);
+
+    const edited = await api.patch(`/api/orders/${r.data.id}`, { extraCharge: 50 }, token);
+    assert.deepEqual([edited.data.totals.extra, edited.data.total], [50, 446]);
+    const cleared = await api.put(`/api/orders/${r.data.id}`, { extraCharge: 0, extraChargeNote: '' }, token);
+    assert.deepEqual([cleared.data.totals.extra, cleared.data.total], [0, 396]);
+
+    assert.equal((await api.post('/api/orders', basicDraft({ extraCharge: -1 }), token)).status, 400);
   });
 
   test('status lifecycle: ready notification, loyalty points awarded once, history recorded', async () => {
@@ -129,7 +143,10 @@ describe('orders', () => {
     let state = await getState(api, token);
     const ntf = state.notifications[0];
     assert.equal(ntf.title, 'Order ready');
-    assert.match(ntf.body, new RegExp(`${ready.data.number} for Aarav Sharma is ready`));
+    // Shown by the customer's ID, not by the order's own number.
+    const code = customerIds(state.customers, state.subscriptions).get(ready.data.customerId);
+    assert.match(code, /^[CS]\d{3}$/);
+    assert.ok(ntf.body.startsWith(`${code} for Aarav Sharma is ready`), ntf.body);
     assert.equal(ntf.tone, 'purple');
     assert.equal(ntf.link, '/orders');
     assert.equal(ntf.read, false);
@@ -138,16 +155,22 @@ describe('orders', () => {
     const delivered = await api.post(`/api/orders/${id}/status`, { status: 'delivered' }, token);
     assert.equal(delivered.data.status, 'delivered');
     assert.equal(delivered.data.pointsAwarded, true);
-    // floor(584 / 100) * 1 = 5 points
+    // floor(495 / 100) * 1 = 4 points
     state = await getState(api, token);
-    assert.equal(state.customers.find((c) => c.id === 'cus_1').points, pointsBefore + 5);
+    assert.equal(state.customers.find((c) => c.id === 'cus_1').points, pointsBefore + 4);
 
     const completed = await api.post(`/api/orders/${id}/status`, { status: 'completed', note: 'Handed over' }, token);
     assert.equal(completed.data.status, 'completed');
     assert.equal(completed.data.history.at(-1).note, 'Handed over');
     state = await getState(api, token);
-    assert.equal(state.customers.find((c) => c.id === 'cus_1').points, pointsBefore + 5);
+    assert.equal(state.customers.find((c) => c.id === 'cus_1').points, pointsBefore + 4);
     assert.equal(completed.data.history.filter((h) => h.status === 'delivered').length, 1);
+  });
+
+  test('rack can be set when the order is created', async () => {
+    const created = await api.post('/api/orders', basicDraft({ rack: 'a-12' }), token);
+    assert.equal(created.status, 201);
+    assert.equal(created.data.rack, 'A-12');
   });
 
   test('delivered/completed clears rack and marks delivery done', async () => {
@@ -162,6 +185,7 @@ describe('orders', () => {
     assert.equal(rack.data.history.length, 1); // PATCH never adds history entries
 
     await api.post(`/api/orders/${id}/status`, { status: 'ready' }, token);
+    await api.post('/api/rider/accept', { deliveries: [id] }, await riderToken(api, token));
     const out = await api.post(`/api/orders/${id}/status`, { status: 'out_for_delivery' }, token);
     assert.equal(out.status, 200);
     const delivered = await api.post(`/api/orders/${id}/status`, { status: 'delivered' }, token);
@@ -178,14 +202,14 @@ describe('orders', () => {
     const partial = await api.post('/api/orders', basicDraft({ delivery: leg, payment: { amount: 100, method: 'cash' } }), token);
     assert.equal(partial.status, 400);
 
-    // Self pick with full payment (631) succeeds; rider id is cleared while self pick is active.
+    // Self pick with full payment (535) succeeds; rider id is cleared while self pick is active.
     const paid = await api.post('/api/orders', basicDraft({
       delivery: { ...leg, riderId: 'stf_rdr1' },
       payment: { amount: 99999, method: 'cash' },
     }), token);
     assert.equal(paid.status, 201, JSON.stringify(paid.data));
-    assert.equal(paid.data.total, 631);
-    assert.equal(paid.data.paid, 631);
+    assert.equal(paid.data.total, 535);
+    assert.equal(paid.data.paid, 535);
     assert.equal(paid.data.delivery.selfPick, true);
     assert.equal(paid.data.delivery.riderId, '');
 
@@ -211,7 +235,7 @@ describe('orders', () => {
     assert.equal(unpaidSwitch.status, 400);
     assert.match(unpaidSwitch.data.message, /paid in full/);
 
-    await api.post('/api/payments', { orderId: legacy.data.id, customerId: 'cus_1', amount: 631, method: 'cash' }, token);
+    await api.post('/api/payments', { orderId: legacy.data.id, customerId: 'cus_1', amount: 535, method: 'cash' }, token);
     const switchToSelfPick = await api.patch(`/api/orders/${legacy.data.id}`, {
       delivery: { ...legacy.data.delivery, selfPick: true, riderId: 'stf_rdr1' },
     }, token);
@@ -232,8 +256,8 @@ describe('orders', () => {
     const walkIn = await api.post('/api/orders', basicDraft(), token);
     assert.equal(walkIn.status, 201);
     assert.equal(walkIn.data.delivery, null);
-    const baseTotal = walkIn.data.total; // 584, no delivery charge
-    assert.equal(baseTotal, 584);
+    const baseTotal = walkIn.data.total; // 495, no delivery charge
+    assert.equal(baseTotal, 495);
 
     const added = await api.patch(`/api/orders/${walkIn.data.id}`, {
       delivery: { date: '2026-12-20', slot: '08:00 – 10:00', address: 'Koteshwor', riderId: 'stf_rdr1', done: false },
@@ -242,9 +266,9 @@ describe('orders', () => {
     assert.equal(added.data.delivery.address, 'Koteshwor');
     assert.equal(added.data.delivery.riderId, 'stf_rdr1');
     assert.equal(added.data.delivery.selfPick, false);
-    // subtotal 495 + delivery 40 = 535; tax round(96.3) = 96; total 631
+    // subtotal 495 + delivery 40 = 535; total 535
     assert.equal(added.data.totals.delivery, 40);
-    assert.equal(added.data.total, 631);
+    assert.equal(added.data.total, 535);
   });
 
   test('rider delivery allows cash on delivery and requires a rider for dispatch', async () => {
@@ -264,6 +288,8 @@ describe('orders', () => {
     }, token);
     assert.equal(assigned.status, 200);
     assert.equal(assigned.data.paid, 0);
+    assert.equal((await api.post(`/api/orders/${id}/status`, { status: 'out_for_delivery' }, token)).status, 409, 'the rider has to accept first');
+    await api.post('/api/rider/accept', { deliveries: [id] }, await riderToken(api, token));
 
     const out = await api.post(`/api/orders/${id}/status`, { status: 'out_for_delivery' }, token);
     assert.equal(out.status, 200);
@@ -293,8 +319,8 @@ describe('orders', () => {
 
     let state = await getState(api, token);
     assert.equal(state.notifications[0].title, 'Pickup booked');
-    assert.match(state.notifications[0].body, /10:00 – 12:00 on 2026-12-18/);
-    assert.equal(state.notifications[0].link, '/delivery');
+    assert.match(state.notifications[0].body, /10:00 AM – 12:00 PM on 2026-12-18/);
+    assert.equal(state.notifications[0].link, '/orders');
 
     const received = await api.post(`/api/orders/${created.data.id}/status`, { status: 'received', note: 'Garments counted at counter' }, token);
     assert.equal(received.data.pickup.done, true);
@@ -310,20 +336,37 @@ describe('orders', () => {
       couponCode: 'WELCOME20',
     }, token);
     assert.equal(edited.status, 200);
-    // subtotal 400; coupon 20% = 80; taxable 320; tax round(57.6) = 58; total 378
-    assert.equal(edited.data.total, 378);
+    // subtotal 400; coupon 20% = 80; amount 320; total 320
+    assert.equal(edited.data.total, 320);
     assert.equal(edited.data.history.at(-1).note, 'Order details edited');
     assert.equal(edited.data.history.at(-1).by, 'stf_owner');
 
     const forged = await api.put(`/api/orders/${id}`, { notes: 'Updated note', paid: 1, total: 1, status: 'completed' }, token);
     assert.equal(forged.status, 200);
     assert.equal(forged.data.paid, 0);
-    assert.equal(forged.data.total, 378);
+    assert.equal(forged.data.total, 320);
     assert.equal(forged.data.status, 'received');
     assert.equal(forged.data.notes, 'Updated note');
 
     const nothing = await api.put(`/api/orders/${id}`, { paid: 1, status: 'cancelled' }, token);
     assert.equal(nothing.status, 400);
+  });
+
+  test('a by-weight line keeps its named clothes, which set the pieces but not the price', async () => {
+    const line = { id: 'ln_k', serviceId: 'svc_wf', garmentId: null, name: 'Wash & Fold (per kg)', qty: 99, weight: 5, unitPrice: 80, addonIds: [] };
+    const clothes = [{ name: 'T-shirt', qty: 3 }, { name: 'Pant', qty: 2 }];
+    const created = await api.post('/api/orders', basicDraft({ items: [{ ...line, clothes }] }), token);
+    assert.equal(created.status, 201);
+    assert.deepEqual(created.data.items[0].clothes, clothes);
+    assert.equal(created.data.totals.pieces, 5);
+    assert.equal(created.data.total, 400);
+
+    const edited = await api.put(`/api/orders/${created.data.id}`, { items: [{ ...line, clothes: [{ name: 'Frock', qty: 4 }] }] }, token);
+    assert.equal(edited.data.totals.pieces, 4);
+    assert.equal(edited.data.total, 400);
+
+    const bad = await api.put(`/api/orders/${created.data.id}`, { items: [{ ...line, clothes: [{ name: '', qty: 1 }] }] }, token);
+    assert.equal(bad.status, 400);
   });
 
   test('cancel sets reason, clears rack and refuses completed orders', async () => {

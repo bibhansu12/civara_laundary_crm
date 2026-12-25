@@ -1,16 +1,17 @@
 import { ApiError } from '../utils/errors.js';
 import { PERMISSION_KEYS, ROLES } from '../utils/util.js';
-import { isPlainObject, requireObject } from './common.js';
+import { DELIVERY_RULES } from '../models/settingsModel.js';
+import { enumField, isPlainObject, requireObject } from './common.js';
 
 export const SETTINGS_SECTIONS = ['shop', 'billing', 'slots', 'templates', 'permissions'];
 
 const SHOP_TEXT_FIELDS = ['name', 'branch', 'phone', 'email', 'address', 'gstin', 'openAt', 'closeAt'];
 const BILLING_NUMBER_FIELDS = {
   nextNumber: { min: 1, integer: true },
-  taxRate: { min: 0, max: 100 },
   expressPct: { min: 0, max: 100 },
   deliveryCharge: { min: 0 },
   freeDeliveryAbove: { min: 0 },
+  freeDeliveryAboveKg: { min: 0 },
   defaultTurnaround: { min: 1, max: 60, integer: true },
   loyaltyEarnPer100: { min: 0 },
   pointValue: { min: 0 },
@@ -92,15 +93,11 @@ export function validateSettingsUpdate(body) {
   if (section === 'billing') {
     const clean = {};
     for (const [key, value] of Object.entries(patch)) {
-      if (key === 'taxEnabled') {
-        if (typeof value !== 'boolean') throw ApiError.badRequest('taxEnabled must be true or false.');
-        clean.taxEnabled = value;
-      } else if (key === 'prefix') {
+      if (key === 'prefix') {
         if (typeof value !== 'string' || !value.trim()) throw ApiError.badRequest('Invoice prefix is required.');
         clean.prefix = value.trim().toUpperCase().slice(0, 10);
-      } else if (key === 'taxLabel') {
-        if (typeof value !== 'string' || !value.trim()) throw ApiError.badRequest('Tax label is required.');
-        clean.taxLabel = value.trim().slice(0, 20);
+      } else if (key === 'deliveryRule') {
+        clean.deliveryRule = enumField(value, 'delivery rule', DELIVERY_RULES);
       } else if (key in BILLING_NUMBER_FIELDS) {
         clean[key] = checkFiniteNumber(value, key, BILLING_NUMBER_FIELDS[key]);
       } else {

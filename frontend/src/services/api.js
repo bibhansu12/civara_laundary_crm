@@ -1,7 +1,7 @@
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 const TOKEN_KEY = 'civara-auth-token';
 
-const PUBLIC_AUTH_PATHS = ['/auth/login', '/auth/signup', '/auth/bootstrap', '/admin/reset-demo'];
+const PUBLIC_AUTH_PATHS = ['/auth/login', '/auth/signup', '/auth/bootstrap', '/auth/auto-login', '/admin/reset-demo'];
 
 export function getToken() {
   try {

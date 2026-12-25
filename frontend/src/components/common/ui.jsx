@@ -1,10 +1,15 @@
 import { Search, X } from 'lucide-react';
+import BackButton from './BackButton';
 
-export function PageHeader({ title, subtitle, actions, children }) {
+/** `back`: true goes to the previous page, a path goes there, false hides the arrow. */
+export function PageHeader({ title, subtitle, actions, children, back = true }) {
   return (
     <div className="page-heading row-between">
       <div>
-        <h1>{title}</h1>
+        <h1 className="page-title">
+          {back && <BackButton to={back === true ? undefined : back} />}
+          {title}
+        </h1>
         {subtitle && <p>{subtitle}</p>}
         {children}
       </div>

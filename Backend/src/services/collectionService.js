@@ -7,10 +7,15 @@ import {
   validateServiceRecord, validateServiceUpdate, validateTaskRecord, validateTaskUpdate,
 } from '../validators/collectionValidators.js';
 import { validateCustomerCreate, validateCustomerUpdate } from '../validators/customerValidator.js';
+import { validatePlanRecord, validatePlanUpdate } from '../validators/subscriptionValidator.js';
+import { validatePickupRequest, validatePickupRequestUpdate } from '../validators/pickupRequestValidator.js';
+import { shopToday } from '../utils/subscriptions.js';
+import { notifyAssignedTask } from './notificationService.js';
 import { stateRepository } from '../repositories/index.js';
 import { findById, idExists, insertFront, removeById } from '../repositories/collectionRepository.js';
 
 function assertUniquePhone(d, phone, exceptId) {
+  if (!phone) return;
   const clash = d.customers.find((c) => c.phone === phone && c.id !== exceptId);
   if (clash) throw ApiError.conflict('Another customer already uses this number.');
 }
@@ -22,7 +27,7 @@ function assertUniqueCoupon(d, code, exceptId) {
 
 /**
  * Per-collection rules. `create`/`update` validate and return the fields to store;
- * `remove` can cascade (customers also drop their messages).
+ * `saved` runs after the record is stored; `remove` can cascade (customers also drop their messages).
  */
 const DEFS = {
   customers: {
@@ -39,11 +44,29 @@ const DEFS = {
       return rec;
     },
     remove: (d, existing) => {
-      if (d.orders.some((o) => o.customerId === existing.id)) {
-        throw ApiError.conflict('Customers with orders cannot be deleted. Remove their orders first.');
+      // Cancelled orders do not block the delete (the Customers list does not count them);
+      // they are removed with the customer unless money was recorded on them.
+      const own = d.orders.filter((o) => o.customerId === existing.id);
+      if (own.some((o) => o.status !== 'cancelled')) {
+        throw ApiError.conflict('Customers with orders cannot be deleted. Cancel or remove their orders first.');
       }
+      const ownIds = new Set(own.map((o) => o.id));
+      if (d.payments.some((p) => ownIds.has(p.orderId))) {
+        throw ApiError.conflict('This customer has payments on cancelled orders, so it cannot be deleted.');
+      }
+      d.orders = d.orders.filter((o) => !ownIds.has(o.id));
+      if (d.subscriptions.some((s) => s.customerId === existing.id && s.status === 'active' && s.endDate >= shopToday())) {
+        throw ApiError.conflict('This customer has a running plan. Cancel the plan first.');
+      }
+      d.subscriptions = d.subscriptions.filter((s) => s.customerId !== existing.id);
       d.messages = d.messages.filter((m) => m.customerId !== existing.id);
     },
+  },
+  plans: {
+    label: 'Plan',
+    prefix: 'pln',
+    create: (b) => validatePlanRecord(b),
+    update: (b, existing) => validatePlanUpdate(b, existing),
   },
   services: {
     label: 'Service',
@@ -94,6 +117,23 @@ const DEFS = {
     prefix: 'tsk',
     create: (b, _d, actorId, now) => ({ ...validateTaskRecord(b), createdAt: now, createdBy: actorId }),
     update: (b, existing) => validateTaskUpdate(b, existing),
+    saved: (d, task, actorId, previous) => notifyAssignedTask(d, task, actorId, previous),
+  },
+  // Pickup requests from the website (POST /api/public/pickup-requests); the shop marks them handled here.
+  pickupRequests: {
+    label: 'Pickup request',
+    prefix: 'wpr',
+    create: (b, _d, actorId, now) => ({
+      ...validatePickupRequest(b), source: 'manual', status: 'new', at: now, orderId: null, handledAt: null, handledBy: null, createdBy: actorId,
+    }),
+    update: (b, existing, _d, actorId) => {
+      const fields = validatePickupRequestUpdate(b, existing);
+      if (fields.status && fields.status !== 'new' && fields.status !== existing.status) {
+        fields.handledAt = nowIso();
+        fields.handledBy = actorId;
+      }
+      return fields;
+    },
   },
 };
 
@@ -123,6 +163,7 @@ export function createRecord(collection, body, actorId) {
     if (providedId && idExists(d, collection, providedId)) throw ApiError.conflict(`${def.label} with this id already exists.`);
     const item = { id: providedId ?? uid(def.prefix), ...fields };
     insertFront(d, collection, item);
+    def.saved?.(d, item, actorId, null);
     return item;
   });
 }
@@ -134,7 +175,9 @@ export function updateRecord(collection, id, body, actorId) {
     const existing = findById(d, collection, id);
     if (!existing) throw ApiError.notFound(`${def.label} not found.`);
     const fields = def.update(b, existing, d, actorId);
+    const previous = { ...existing };
     Object.assign(existing, fields);
+    def.saved?.(d, existing, actorId, previous);
     return existing;
   });
 }

@@ -21,13 +21,15 @@ export function validateServiceRecord(input) {
     tone: enumField(input.tone ?? 'blue', 'colour', SERVICE_TONES),
     active: booleanField(input.active, 'Active', true),
     description: optionalString(input.description, 'Description', { max: 300 }),
+    normalWash: booleanField(input.normalWash, 'Normal wash', false),
+    flatDelivery: booleanField(input.flatDelivery, 'Always charge delivery', false),
   };
 }
 
 export function validateServiceUpdate(body, existing) {
   const b = requireObject(body);
   const merged = { ...existing };
-  ['name', 'code', 'unit', 'rate', 'turnaround', 'tone', 'active', 'description'].forEach((k) => {
+  ['name', 'code', 'unit', 'rate', 'turnaround', 'tone', 'active', 'description', 'normalWash', 'flatDelivery'].forEach((k) => {
     if (has(b, k)) merged[k] = b[k];
   });
   return validateServiceRecord(merged);
@@ -130,7 +132,7 @@ export function validateInventoryRecord(input) {
     name: requireString(input.name, 'Item name', { max: 80 }),
     unit: requireString(input.unit, 'Unit', { max: 20 }),
     qty: optionalNumber(input.qty, 'Quantity', { min: 0, fallback: 0 }),
-    reorderLevel: optionalNumber(input.reorderLevel, 'Reorder level', { min: 0, fallback: 0 }),
+    reorderLevel: optionalNumber(input.reorderLevel, 'Low stock value alert', { min: 0, fallback: 0 }),
     costPerUnit: optionalNumber(input.costPerUnit, 'Cost per unit', { min: 0, fallback: 0 }),
     supplier: optionalString(input.supplier, 'Supplier', { max: 120 }),
   };
@@ -166,13 +168,15 @@ export function validateExpenseRecord(input) {
     paidTo: optionalString(input.paidTo, 'Paid to', { max: 120 }),
     note: optionalString(input.note, 'Note', { max: 500 }),
     staffId: optionalString(input.staffId, 'Staff member', { max: 64 }),
+    // Money paid to a rider for finished jobs, apart from a salary.
+    ...(input.payFor === 'rider_work' ? { payFor: 'rider_work' } : {}),
   };
 }
 
 export function validateExpenseUpdate(body, existing) {
   const b = requireObject(body);
   const merged = { ...existing };
-  ['date', 'category', 'amount', 'method', 'paidTo', 'note', 'staffId'].forEach((k) => {
+  ['date', 'category', 'amount', 'method', 'paidTo', 'note', 'staffId', 'payFor'].forEach((k) => {
     if (has(b, k)) merged[k] = b[k];
   });
   return validateExpenseRecord(merged);

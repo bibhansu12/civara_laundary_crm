@@ -4,36 +4,44 @@ import { Field } from '../common/ui';
 import CustomerPicker from '../customers/CustomerPicker';
 import { useStore } from '../../context/StoreContext';
 import { useUI } from '../../context/UIContext';
-import { PAYMENT_METHODS } from '../../utils/constants';
-import { formatCurrency } from '../../utils/format';
+import { PAYMENT_METHOD_LABEL, canHoldCash } from '../../utils/constants';
+import MethodPicker from '../common/MethodPicker';
+import { formatCurrency, formatDate } from '../../utils/format';
 import { balanceDue } from '../../utils/pricing';
+import { subscriptionMoney } from '../../utils/subscriptions';
 import { printPaymentSlip } from '../../utils/print';
 
 /**
  * mode 'order': collect against an order (orderId) or pick one of a customer's unpaid orders.
+ * mode 'plan': money received on a monthly plan (subscriptionId), in full or in parts.
  * mode 'topup': add prepaid balance to a customer's wallet.
  */
-export default function PaymentModal({ orderId: initialOrderId = null, customerId: initialCustomerId = null, mode = 'order', requireFull = false, cod = false, onClose, onDone }) {
-  const { db, recordPayment } = useStore();
+export default function PaymentModal({ orderId: initialOrderId = null, customerId: initialCustomerId = null, subscriptionId = null, mode = 'order', requireFull = false, cod = false, onClose, onDone }) {
+  const { db, orderCode, recordPayment } = useStore();
   const { toast } = useUI();
   const initialOrder = db.orders.find((o) => o.id === initialOrderId);
   const [customerId, setCustomerId] = useState(initialOrder?.customerId ?? initialCustomerId);
   const [orderId, setOrderId] = useState(initialOrderId);
   const order = db.orders.find((o) => o.id === orderId);
   const customer = db.customers.find((c) => c.id === customerId);
-  const due = balanceDue(order);
+  const plan = mode === 'plan' ? db.subscriptions.find((s) => s.id === subscriptionId) : null;
+  const planMoney = plan ? subscriptionMoney(plan, db.payments) : null;
+  const due = plan ? planMoney.due : balanceDue(order);
   const [amount, setAmount] = useState(mode === 'topup' ? '' : String(due || ''));
   const [method, setMethod] = useState('cash');
   const [note, setNote] = useState('');
   const [printSlip, setPrintSlip] = useState(false);
   const [error, setError] = useState('');
+  // Only asked once the rider went out with the clothes. Cash on Delivery then stays with the rider until the shop receives it (Payments > Rider cash).
+  const [withRider, setWithRider] = useState(true);
+  const rider = mode === 'order' && canHoldCash(order) ? db.staff.find((s) => s.id === order.delivery.riderId && s.role === 'rider') : null;
+  const heldBy = rider && method === 'cash' && withRider ? rider.id : null;
 
   const unpaidOrders = useMemo(
     () => db.orders.filter((o) => o.customerId === customerId && balanceDue(o) > 0),
     [db.orders, customerId]
   );
 
-  const methods = PAYMENT_METHODS.filter((m) => mode === 'order' || m.key !== 'wallet');
   const wallet = Number(customer?.wallet || 0);
 
   const submit = (e) => {
@@ -47,22 +55,33 @@ export default function PaymentModal({ orderId: initialOrderId = null, customerI
       if (requireFull && value !== due) return setError(`Collect the full balance of ${formatCurrency(due)}.`);
       if (method === 'wallet' && value > wallet) return setError(`Wallet has only ${formatCurrency(wallet)}.`);
     }
+    if (mode === 'plan') {
+      if (!plan) return setError('This plan no longer exists.');
+      if (value > due) return setError(`Amount is more than the plan balance due (${formatCurrency(due)}).`);
+      if (method === 'wallet' && value > wallet) return setError(`Wallet has only ${formatCurrency(wallet)}.`);
+    }
     const payment = recordPayment({
       orderId: mode === 'order' ? order.id : null,
       customerId: customer.id,
       amount: value,
       method,
-      note,
-      kind: mode === 'topup' ? 'topup' : 'order',
+      note: plan ? [plan.planName, note].filter(Boolean).join(' · ') : note,
+      kind: mode === 'plan' ? 'subscription' : mode,
+      subscriptionId: plan?.id,
+      heldBy,
     });
     toast(
       mode === 'topup'
         ? `${formatCurrency(value)} added to ${customer.name}'s wallet`
+        : plan
+          ? `${formatCurrency(value)} received for ${plan.planName}`
+        : heldBy
+          ? `${formatCurrency(value)} for ${orderCode(order)} is with ${rider.name} until handed to the shop`
         : cod
-          ? `${formatCurrency(value)} collected as Cash on Delivery for ${order.number}`
-          : `${formatCurrency(value)} received for ${order.number}`
+          ? `${formatCurrency(value)} collected on delivery for ${orderCode(order)} · ${PAYMENT_METHOD_LABEL[method]}`
+          : `${formatCurrency(value)} received for ${orderCode(order)}`
     );
-    if (printSlip && payment) printPaymentSlip(payment, { customer, order: mode === 'order' ? order : null, settings: db.settings });
+    if (printSlip && payment) printPaymentSlip(payment, { customer, order: mode === 'order' ? order : null, code: orderCode(order), settings: db.settings });
     onDone?.(payment);
     onClose();
   };
@@ -71,20 +90,20 @@ export default function PaymentModal({ orderId: initialOrderId = null, customerI
     <Modal
       open
       onClose={onClose}
-      title={mode === 'topup' ? 'Add wallet balance' : cod ? 'Cash on Delivery' : 'Collect payment'}
-      subtitle={order ? `${order.number} · ${customer?.name ?? ''}${cod ? ' · collect at delivery' : requireFull ? ' · full balance required' : ''}` : undefined}
+      title={mode === 'topup' ? 'Add wallet balance' : mode === 'plan' ? 'Receive plan money' : cod ? 'Payment on delivery' : 'Collect payment'}
+      subtitle={order ? `${orderCode(order)} · ${customer?.name ?? ''}${cod ? ' · cash, online or wallet' : requireFull ? ' · full balance required' : ''}` : plan ? `${plan.planName} · ${customer?.name ?? ''}` : undefined}
       size="sm"
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
           <button type="submit" form="payment-form" className="btn btn-primary">
-            {mode === 'topup' ? 'Add balance' : cod ? 'Collect Cash on Delivery' : 'Record payment'}
+            {mode === 'topup' ? 'Add balance' : cod ? 'Collect payment' : 'Record payment'}
           </button>
         </>
       }
     >
       <form id="payment-form" className="form-stack" onSubmit={submit} noValidate>
-        {!initialOrderId && (
+        {!initialOrderId && mode !== 'plan' && (
           <Field label="Customer">
             <CustomerPicker value={customerId} onChange={(id) => { setCustomerId(id); setOrderId(null); setAmount(''); setError(''); }} />
           </Field>
@@ -107,7 +126,7 @@ export default function PaymentModal({ orderId: initialOrderId = null, customerI
                 <option value="">Choose an order…</option>
                 {unpaidOrders.map((o) => (
                   <option key={o.id} value={o.id}>
-                    {o.number} · due {formatCurrency(balanceDue(o))}
+                    {orderCode(o)} · {formatDate(o.createdAt)} · due {formatCurrency(balanceDue(o))}
                   </option>
                 ))}
               </select>
@@ -123,7 +142,15 @@ export default function PaymentModal({ orderId: initialOrderId = null, customerI
           </div>
         )}
 
-        <Field label={requireFull ? 'Amount (₹) · full balance' : 'Amount (₹)'}>
+        {plan && (
+          <div className="pay-summary">
+            <div><span>Plan money</span><strong>{formatCurrency(plan.price)}</strong></div>
+            <div><span>Already paid</span><strong>{formatCurrency(planMoney.paid)}</strong></div>
+            <div className="is-due"><span>Balance due</span><strong>{formatCurrency(due)}</strong></div>
+          </div>
+        )}
+
+        <Field label={requireFull ? 'Amount (Rs) · full balance' : 'Amount (Rs)'}>
           <div className="input-row">
             <input
               className="input"
@@ -135,32 +162,27 @@ export default function PaymentModal({ orderId: initialOrderId = null, customerI
               onChange={(e) => { setAmount(e.target.value); setError(''); }}
               placeholder="0"
             />
-            {mode === 'order' && due > 0 && !requireFull && (
+            {mode !== 'topup' && due > 0 && !requireFull && (
               <button type="button" className="btn btn-soft" onClick={() => setAmount(String(due))}>Full</button>
             )}
           </div>
         </Field>
 
         <Field label="Method">
-          <div className="method-grid">
-            {methods.map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                className={`method-btn ${method === m.key ? 'active' : ''}`}
-                onClick={() => setMethod(m.key)}
-                disabled={m.key === 'wallet' && wallet <= 0}
-                title={m.key === 'wallet' ? `Wallet balance ${formatCurrency(wallet)}` : undefined}
-              >
-                {m.label}
-                {m.key === 'wallet' && <small>{formatCurrency(wallet)}</small>}
-              </button>
-            ))}
-          </div>
+          <MethodPicker value={method} onChange={setMethod} noWallet={mode === 'topup'} wallet={wallet} />
         </Field>
 
+        {rider && method === 'cash' && (
+          <Field label="Who has the cash?" hint={withRider ? `Shown as rider cash to collect from ${rider.name}. It counts as received when you press "Received from rider" in Payments.` : 'The shop already has this cash.'}>
+            <div className="method-grid">
+              <button type="button" className={`method-btn ${withRider ? 'active' : ''}`} onClick={() => setWithRider(true)}>With {rider.name}</button>
+              <button type="button" className={`method-btn ${!withRider ? 'active' : ''}`} onClick={() => setWithRider(false)}>At the shop</button>
+            </div>
+          </Field>
+        )}
+
         <Field label="Note (optional)">
-          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. UPI ref 4521…" />
+          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. eSewa / bank ref 4521…" />
         </Field>
 
         <label className="check-row">

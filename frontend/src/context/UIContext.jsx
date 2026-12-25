@@ -1,11 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertTriangle, Info, XCircle, X } from 'lucide-react';
 import { Modal } from '../components/common/Modal';
-import OrderDrawer from '../components/orders/OrderDrawer';
+import OrderModal from '../components/orders/OrderModal';
 import CustomerDrawer from '../components/customers/CustomerDrawer';
 import PaymentModal from '../components/orders/PaymentModal';
 import CustomerFormModal from '../components/customers/CustomerFormModal';
-import MessageComposer from '../components/customers/MessageComposer';
+import SubscribeModal from '../components/customers/SubscribeModal';
 
 const UIContext = createContext(null);
 
@@ -16,10 +16,11 @@ export function UIProvider({ children }) {
   const [dialog, setDialog] = useState(null); // { kind: 'confirm'|'prompt', ...opts, resolve }
   const [promptValue, setPromptValue] = useState('');
   const [orderId, setOrderId] = useState(null);
+  const [orderTag, setOrderTag] = useState(''); // tag number to point out in the order window
   const [customerId, setCustomerId] = useState(null);
   const [payment, setPayment] = useState(null); // { orderId?, customerId?, mode }
   const [customerForm, setCustomerForm] = useState(null); // { customer?, onSaved? }
-  const [composer, setComposer] = useState(null); // { customerId, orderId?, template? }
+  const [subscribe, setSubscribe] = useState(null); // { customerId?, planId? }
   const toastId = useRef(0);
 
   const toast = useCallback((message, tone = 'success') => {
@@ -54,28 +55,28 @@ export function UIProvider({ children }) {
     toast,
     confirm,
     prompt,
-    openOrder: (id) => setOrderId(id),
+    openOrder: (id, tag = '') => { setOrderId(id); setOrderTag(tag); },
     closeOrder: () => setOrderId(null),
     openCustomer: (id) => setCustomerId(id),
     closeCustomer: () => setCustomerId(null),
     openPayment: (opts) => setPayment({ mode: 'order', ...opts }),
     openCustomerForm: (opts = {}) => setCustomerForm(opts),
-    openComposer: (opts) => setComposer(opts),
+    openSubscribe: (opts = {}) => setSubscribe(opts),
   }), [toast, confirm, prompt]);
 
   return (
     <UIContext.Provider value={value}>
       {children}
 
-      {orderId && <OrderDrawer key={orderId} orderId={orderId} onClose={() => setOrderId(null)} />}
+      {orderId && <OrderModal key={orderId} orderId={orderId} tag={orderTag} onClose={() => setOrderId(null)} />}
       {customerId && <CustomerDrawer key={customerId} customerId={customerId} onClose={() => setCustomerId(null)} />}
       {payment && <PaymentModal {...payment} onClose={() => setPayment(null)} />}
       {customerForm && <CustomerFormModal {...customerForm} onClose={() => setCustomerForm(null)} />}
-      {composer && <MessageComposer {...composer} onClose={() => setComposer(null)} />}
+      {subscribe && <SubscribeModal {...subscribe} onClose={() => setSubscribe(null)} />}
 
       <Modal
         open={Boolean(dialog)}
-        onClose={() => closeDialog(dialog?.kind === 'prompt' ? null : false)}
+        onClose={() => closeDialog(dialog?.kind === 'prompt' ? null : dialog?.dismissValue === undefined ? false : dialog.dismissValue)}
         title={dialog?.title ?? ''}
         size="sm"
         footer={

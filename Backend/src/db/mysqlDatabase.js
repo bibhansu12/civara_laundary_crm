@@ -3,6 +3,7 @@ import mysql from 'mysql2/promise';
 import {
   buildEmptyUserState, buildSeedState, buildSeedUsers, ensureStateShape, usersFromLegacyStaff, COLLECTION_KEYS,
 } from '../models/stateModel.js';
+import { describeActivity, describeReplace, searchText } from '../utils/activity.js';
 
 /** customers -> customers, stockMoves -> stock_moves */
 const tableFor = (key) => key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
@@ -81,11 +82,41 @@ export async function createMysqlDatabase({
 
   // Every DB operation goes through this queue: one connection + transactions.
   let queue = Promise.resolve();
-  const withLock = (fn) => {
+  const enqueue = (fn) => {
     const run = queue.then(fn, fn);
     queue = run.then(() => undefined, () => undefined);
     return run;
   };
+  const withLock = (fn) => enqueue(async () => {
+    await ensureConnection();
+    return fn();
+  });
+
+  async function connect() {
+    const conn = await mysql.createConnection({
+      host,
+      port,
+      user,
+      password,
+      database: databaseName,
+      charset: 'utf8mb4',
+    });
+    // Without a listener, losing an idle connection could stop the whole process.
+    conn.on('error', (err) => log.warn?.(`[db] MySQL connection lost (${err.message}); reconnecting on the next save.`));
+    return conn;
+  }
+
+  /** MySQL closes idle connections (wait_timeout, 8 hours by default) and drops them all when it restarts. */
+  async function ensureConnection() {
+    if (closed) throw new Error('The database is closed.');
+    try {
+      await connection.ping();
+    } catch {
+      connection.destroy();
+      connection = await connect();
+      log.info?.('[db] Reconnected to MySQL.');
+    }
+  }
 
   /* ----------------------------- schema ----------------------------- */
 
@@ -152,6 +183,23 @@ export async function createMysqlDatabase({
         updated_at VARCHAR(40) NOT NULL DEFAULT '',
         UNIQUE KEY uniq_users_email (email),
         INDEX idx_users_role (role)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    // The activity log only grows. It is not part of the workspace state, so it is never sent with /api/state or a backup.
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS activities (
+        seq BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        user_id VARCHAR(191) NOT NULL,
+        id VARCHAR(191) NOT NULL,
+        at VARCHAR(40) NOT NULL,
+        actor_id VARCHAR(191) NOT NULL DEFAULT '',
+        kinds VARCHAR(191) NOT NULL DEFAULT '',
+        search TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        changes LONGTEXT NOT NULL,
+        UNIQUE KEY uniq_activities_id (user_id, id),
+        INDEX idx_activities_user_at (user_id, at)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
@@ -228,12 +276,30 @@ export async function createMysqlDatabase({
     }
   }
 
-  async function persistState(userId, nextState) {
+  async function insertActivity(conn, userId, { changes, ...summary }) {
+    await conn.query(
+      'INSERT INTO activities (user_id, id, at, actor_id, kinds, search, summary, changes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [userId, summary.id, summary.at, summary.actorId, `,${summary.kinds.join(',')},`, searchText(summary), JSON.stringify(summary), JSON.stringify(changes)]
+    );
+  }
+
+  /** The log must never stop a save, so a mistake in describing it only leaves the entry out. */
+  function activityFor(describe) {
+    try {
+      return describe();
+    } catch (err) {
+      log.error?.(`[db] Activity could not be described: ${err.message}`);
+      return null;
+    }
+  }
+
+  async function persistState(userId, nextState, activity = null) {
     const delta = computeStateDelta(userId, nextState);
     if (delta.changed.length === 0 && !delta.settingsChanged) return;
     await connection.beginTransaction();
     try {
       await applyStateDelta(connection, userId, delta);
+      if (activity) await insertActivity(connection, userId, activity);
       await connection.commit();
     } catch (err) {
       try {
@@ -305,6 +371,7 @@ export async function createMysqlDatabase({
 
   async function deleteWorkspaceRows(userId) {
     await connection.query('DELETE FROM settings WHERE user_id = ?', [userId]);
+    await connection.query('DELETE FROM activities WHERE user_id = ?', [userId]);
     for (const table of Object.values(TABLES)) {
       await connection.query(`DELETE FROM \`${table}\` WHERE user_id = ?`, [userId]);
     }
@@ -471,14 +538,7 @@ export async function createMysqlDatabase({
   /* ----------------------------- init ------------------------------- */
 
   await ensureDatabase();
-  connection = await mysql.createConnection({
-    host,
-    port,
-    user,
-    password,
-    database: databaseName,
-    charset: 'utf8mb4',
-  });
+  connection = await connect();
   await ensureSchema(connection);
   await loadState();
 
@@ -582,27 +642,60 @@ export async function createMysqlDatabase({
     getWorkspaces: () => workspaces,
 
     /** Replace one user's workspace (reset/import). Committed to MySQL before returning. */
-    replaceState(userId, nextState) {
+    replaceState(userId, nextState, actor = null) {
       return withLock(async () => {
         if (!workspaces.has(userId)) throw new Error('Workspace not found.');
         const normalized = ensureStateShape(structuredClone(nextState));
-        await persistState(userId, normalized);
+        await persistState(userId, normalized, actor && activityFor(() => describeReplace(normalized, actor)));
         workspaces.set(userId, normalized);
         return normalized;
       });
     },
 
     /** Run fn against a deep copy of one user's workspace. Saved to MySQL before it becomes visible. */
-    mutateState(userId, fn) {
+    mutateState(userId, fn, actor = null) {
       return withLock(async () => {
         const current = workspaces.get(userId);
         if (!current) throw new Error('Workspace not found.');
         const draft = structuredClone(current);
         const result = fn(draft);
         const normalized = ensureStateShape(draft);
-        await persistState(userId, normalized);
+        await persistState(userId, normalized, activityFor(() => describeActivity(current, normalized, actor)));
         workspaces.set(userId, normalized);
         return result === undefined ? undefined : structuredClone(result);
+      });
+    },
+
+    /** One page of the activity log, newest first, without the changed values. */
+    listActivity(userId, { kind, from, to, actorId, q, limit }) {
+      const where = ['user_id = ?'];
+      const params = [userId];
+      const add = (sql, value) => { where.push(sql); params.push(value); };
+      if (kind) add('kinds LIKE ?', `%,${kind},%`);
+      if (from) add('at >= ?', from);
+      if (to) add('at < ?', to);
+      if (actorId) add('actor_id = ?', actorId);
+      if (q) add('search LIKE ?', `%${q.replace(/[\\%_]/g, '\\$&')}%`);
+      const sql = `FROM activities WHERE ${where.join(' AND ')}`;
+      return withLock(async () => {
+        const [rows] = await connection.query(`SELECT summary ${sql} ORDER BY seq DESC LIMIT ?`, [...params, limit]);
+        const [[{ total }]] = await connection.query(`SELECT COUNT(*) AS total ${sql}`, params);
+        // Everyone in the log, for the person filter; the newest entry has their present name.
+        const [people] = await connection.query(
+          'SELECT summary FROM activities WHERE seq IN (SELECT MAX(seq) FROM activities WHERE user_id = ? GROUP BY actor_id)', [userId]
+        );
+        return {
+          rows: rows.map((r) => JSON.parse(r.summary)),
+          total: Number(total),
+          people: people.map((r) => JSON.parse(r.summary)).map((a) => ({ id: a.actorId, name: a.actorName })).filter((p) => p.id),
+        };
+      });
+    },
+
+    getActivity(userId, id) {
+      return withLock(async () => {
+        const [[row]] = await connection.query('SELECT summary, changes FROM activities WHERE user_id = ? AND id = ?', [userId, id]);
+        return row ? { ...JSON.parse(row.summary), changes: JSON.parse(row.changes) } : null;
       });
     },
 
@@ -619,7 +712,7 @@ export async function createMysqlDatabase({
     },
 
     close({ dropDatabase = false } = {}) {
-      return withLock(async () => {
+      return enqueue(async () => {
         if (closed) return;
         closed = true;
         if (connection) await connection.end();

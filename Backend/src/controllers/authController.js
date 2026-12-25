@@ -1,4 +1,4 @@
-import { getBootstrap, getCurrentUser, login, logout, signup, updateAccount } from '../services/authService.js';
+import { autoLogin, getBootstrap, getCurrentUser, login, logout, signup, updateAccount } from '../services/authService.js';
 import { loginThrottle } from '../middlewares/loginThrottle.js';
 import { ApiError } from '../utils/errors.js';
 
@@ -22,6 +22,10 @@ export async function signIn(req, res) {
     if (err instanceof ApiError && err.status === 401) loginThrottle.fail(key);
     throw err;
   }
+}
+
+export async function autoSignIn(_req, res) {
+  res.json(await autoLogin());
 }
 
 export async function signOut(req, res) {

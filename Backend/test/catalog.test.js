@@ -58,9 +58,37 @@ describe('customers', () => {
     assert.equal(upd.data.phone, '9876543210');
     assert.equal(upd.data.wallet, 250);
     assert.equal(upd.data.points, 5);
+
+    // call log: validated, kept on later updates, bad results refused
+    const call = { id: 'cal_1', at: '2026-12-21T10:00:00.000Z', outcome: 'call_back', note: ' Busy ', followUp: '2026-12-24' };
+    const logged = await api.patch('/api/customers/cus_client_1', { calls: [call] }, counter);
+    assert.equal(logged.status, 200);
+    assert.deepEqual(logged.data.calls, [{ ...call, note: 'Busy', by: null }]);
+    assert.equal((await api.patch('/api/customers/cus_client_1', { notes: 'x' }, counter)).data.calls.length, 1);
+    assert.equal((await api.patch('/api/customers/cus_client_1', { calls: [{ ...call, outcome: 'maybe' }] }, counter)).status, 400);
+    assert.equal((await api.patch('/api/customers/cus_client_1', { calls: [{ ...call, followUp: '24-12-2026' }] }, counter)).status, 400);
+    // an order confirmed without a pickup
+    const ordered = await api.patch('/api/customers/cus_client_1', { calls: [{ ...call, outcome: 'order_confirmed' }] }, counter);
+    assert.deepEqual([ordered.status, ordered.data.calls[0].outcome], [200, 'order_confirmed']);
+    // a confirmed pickup keeps its day and time
+    const confirmed = { ...call, id: 'cal_2', outcome: 'confirmed', pickupDate: '2026-12-22', pickupSlot: '08:00 - 10:00' };
+    assert.deepEqual((await api.patch('/api/customers/cus_client_1', { calls: [confirmed] }, counter)).data.calls[0], { ...confirmed, note: 'Busy', by: null });
+    assert.equal((await api.patch('/api/customers/cus_client_1', { calls: [{ ...confirmed, pickupDate: 'soon' }] }, counter)).status, 400);
     assert.equal(upd.data.notes, 'Prefers morning');
     assert.equal((await api.patch('/api/customers/cus_client_1', { phone: '123' }, counter)).status, 400);
     assert.equal((await api.patch('/api/customers/cus_missing', { notes: 'x' }, counter)).status, 404);
+  });
+
+  test('phone is optional, and customers without one do not clash', async () => {
+    const first = await api.post('/api/customers', { id: 'cus_nophone_1', name: 'Sandip' }, counter);
+    assert.equal(first.status, 201);
+    assert.equal(first.data.phone, '');
+    assert.equal((await api.post('/api/customers', { name: 'Mala', phone: '' }, counter)).status, 201);
+    assert.equal((await api.post('/api/customers', { name: 'Bad', phone: 'abc' }, counter)).status, 400);
+
+    assert.equal((await api.patch('/api/customers/cus_nophone_1', { notes: 'Regular' }, counter)).status, 200);
+    const withPhone = await api.patch('/api/customers/cus_nophone_1', { phone: '9876501234' }, counter);
+    assert.equal(withPhone.data.phone, '9876501234');
   });
 
   test('delete customer cascades messages and is blocked when orders exist', async () => {
@@ -79,6 +107,37 @@ describe('customers', () => {
     assert.equal(blocked.status, 409);
     assert.match(blocked.data.message, /cannot be deleted/);
     assert.equal((await api.del('/api/customers/cus_missing', owner)).status, 404);
+  });
+
+  test('a customer whose only orders are cancelled can be deleted, unless money was recorded on them', async () => {
+    const draft = (customerId) => ({
+      customerId,
+      items: [{ id: 'ln_a', serviceId: 'svc_dc', garmentId: 'gar_1', name: 'Shirt', qty: 1, weight: 0, unitPrice: 120, addonIds: [] }],
+      dueAt: new Date(Date.now() + 2 * 86400000).toISOString(),
+    });
+
+    await api.post('/api/customers', { id: 'cus_del_2', name: 'Cancelled Only', phone: '9000022222' }, counter);
+    const order = await api.post('/api/orders', draft('cus_del_2'), counter);
+    assert.equal(order.status, 201);
+    const open = await api.del('/api/customers/cus_del_2', owner);
+    assert.equal(open.status, 409);
+    assert.match(open.data.message, /Cancel or remove their orders/);
+
+    assert.equal((await api.post(`/api/orders/${order.data.id}/cancel`, { reason: 'Duplicate' }, counter)).status, 200);
+    assert.equal((await api.del('/api/customers/cus_del_2', owner)).status, 200);
+    const state = await getState(api, owner);
+    assert.equal(state.customers.some((c) => c.id === 'cus_del_2'), false);
+    assert.equal(state.orders.some((o) => o.id === order.data.id), false);
+
+    await api.post('/api/customers', { id: 'cus_del_3', name: 'Paid Then Cancelled', phone: '9000033333' }, counter);
+    const paidOrder = await api.post('/api/orders', draft('cus_del_3'), counter);
+    assert.equal(paidOrder.status, 201);
+    const pay = await api.post('/api/payments', { orderId: paidOrder.data.id, customerId: 'cus_del_3', amount: 50, method: 'cash' }, counter);
+    assert.equal(pay.status, 201);
+    await api.post(`/api/orders/${paidOrder.data.id}/cancel`, { reason: 'Changed mind' }, counter);
+    const blocked = await api.del('/api/customers/cus_del_3', owner);
+    assert.equal(blocked.status, 409);
+    assert.match(blocked.data.message, /payments on cancelled orders/);
   });
 });
 

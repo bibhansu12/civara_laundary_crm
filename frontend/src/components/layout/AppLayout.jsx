@@ -26,14 +26,13 @@ export default function AppLayout() {
     return {
       overdue: db.orders.filter(isOverdue).length,
       runs: db.orders.filter((o) =>
-        (o.status === 'scheduled' && o.pickup?.date === today) ||
-        (o.delivery && ['ready', 'out_for_delivery'].includes(o.status) && o.delivery.date <= today)
+        (o.status === 'scheduled' && o.pickup?.date <= today) ||
+        (o.delivery && ['ready', 'at_store', 'out_for_delivery'].includes(o.status) && o.delivery.date <= today)
       ).length,
-      messages: db.messages.filter((m) => m.direction === 'in' && !m.read).length,
       lowStock: db.inventory.filter((i) => i.qty <= i.reorderLevel).length,
       tasks: db.tasks.filter((t) => !t.done && (user?.role === 'owner' || user?.role === 'manager' || t.assigneeId === user?.id)).length,
     };
-  }, [db.orders, db.messages, db.inventory, db.tasks, user]);
+  }, [db.orders, db.inventory, db.tasks, user]);
 
   // The mobile drawer always opens expanded, whatever the desktop state is.
   const effectiveCollapsed = mobileOpen ? false : collapsed;

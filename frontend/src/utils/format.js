@@ -4,16 +4,10 @@ export function getInitials(name = '') {
   return parts.slice(0, 2).map((part) => part[0].toUpperCase()).join('');
 }
 
-const currencyFormatter = new Intl.NumberFormat('en-IN', {
-  style: 'currency',
-  currency: 'INR',
-  maximumFractionDigits: 0,
-});
-
 export function formatCurrency(amount) {
   const value = Number(amount);
   if (Number.isNaN(value)) return '—';
-  return currencyFormatter.format(Math.round(value));
+  return `Rs ${Math.round(value).toLocaleString('en-IN')}`;
 }
 
 export function formatNumber(n, digits = 0) {
@@ -111,6 +105,9 @@ export function toLocalInput(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** Time of day as "HH:MM" for a time box. */
+export const toTimeInput = (value) => toLocalInput(value).slice(11);
+
 export function uid(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -121,4 +118,22 @@ export function pluralize(n, one, many = `${one}s`) {
 
 export function digitsOnly(value = '') {
   return String(value).replace(/\D/g, '');
+}
+
+/** A mobile number as typed: ten digits at most; a pasted +977 country code is dropped. */
+export function tenDigitPhone(value = '') {
+  const digits = digitsOnly(value);
+  return (digits.length > 10 && digits.startsWith('977') ? digits.slice(3) : digits).slice(0, 10);
+}
+
+/**
+ * A time slot as shown to people: 24-hour times get AM / PM ("08:00 – 10:00" reads "8:00 AM – 10:00 AM").
+ * Only for display: orders and settings keep the slot text as saved.
+ */
+export function formatSlot(slot) {
+  if (!slot) return slot ?? '';
+  return String(slot).replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*[ap]\.?\s*m)/gi, (_, h, m) => {
+    const hour = Number(h);
+    return `${hour % 12 || 12}:${m} ${hour < 12 ? 'AM' : 'PM'}`;
+  });
 }

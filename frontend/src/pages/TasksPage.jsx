@@ -7,7 +7,8 @@ import { PageHeader, ChipTabs, EmptyState, SearchInput } from '../components/com
 import { useStore } from '../context/StoreContext';
 import { useUI } from '../context/UIContext';
 import { useAuth } from '../hooks/useAuth';
-import { TASK_PRIORITY, TASK_PRIORITY_META } from '../utils/constants';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
+import { TASK_PRIORITY, TASK_PRIORITY_META, taskNeedsAccept } from '../utils/constants';
 import { formatShortDate, todayKey } from '../utils/format';
 
 export default function TasksPage() {
@@ -19,6 +20,8 @@ export default function TasksPage() {
   const [query, setQuery] = useState('');
   const [form, setForm] = useState(null);
   const today = todayKey();
+  useAutoRefresh(); // riders answer on their own phone
+  const nameOf = (id) => db.staff.find((s) => s.id === id)?.name;
 
   const matches = (t, f) => {
     if (f === 'open') return !t.done;
@@ -52,8 +55,11 @@ export default function TasksPage() {
   ];
 
   const save = (v) => {
-    if (form.item) update('tasks', form.item.id, v);
-    else add('tasks', { ...v, done: false, createdAt: new Date().toISOString(), createdBy: user.id }, 'tsk');
+    // A new rider has to answer first; the server sets the same.
+    const fresh = v.assigneeId !== form.item?.assigneeId
+      ? { assignedAt: db.staff.find((s) => s.id === v.assigneeId)?.role === 'rider' ? new Date().toISOString() : null, acceptedAt: null, rejected: null } : {};
+    if (form.item) update('tasks', form.item.id, { ...v, ...fresh });
+    else add('tasks', { ...v, ...fresh, done: false, createdAt: new Date().toISOString(), createdBy: user.id }, 'tsk');
     ui.toast(form.item ? 'Task updated' : 'Task added');
     return null;
   };
@@ -90,15 +96,17 @@ export default function TasksPage() {
               const late = !t.done && t.due && t.due < today;
               return (
                 <div key={t.id} className={`task-row ${t.done ? 'is-done' : ''}`}>
-                  <input type="checkbox" className="task-check" checked={t.done} onChange={() => toggle(t)} aria-label={`Mark ${t.title} ${t.done ? 'open' : 'done'}`} />
+                  <input type="checkbox" className="task-check" checked={t.done} disabled={taskNeedsAccept(t)} title={taskNeedsAccept(t) ? 'The rider has to accept first' : undefined} onChange={() => toggle(t)} aria-label={`Mark ${t.title} ${t.done ? 'open' : 'done'}`} />
                   <div className="grow">
                     <div className="task-title">{t.title}</div>
                     <div className="cell-sub">
-                      {db.staff.find((s) => s.id === t.assigneeId)?.name ?? 'Unassigned'}
+                      {nameOf(t.assigneeId) ?? 'Unassigned'}
                       {t.due && <span className={late ? 'text-red strong' : ''}> · <Calendar size={11} /> {t.due === today ? 'Today' : formatShortDate(t.due)}{late ? ' · overdue' : ''}</span>}
                       {t.notes && ` · ${t.notes}`}
                     </div>
+                    {t.rejected && <div className="cell-sub text-red">{nameOf(t.rejected.riderId) ?? 'The rider'} rejected this{t.rejected.reason && `: ${t.rejected.reason}`}. Choose somebody else.</div>}
                   </div>
+                  {!t.done && t.assignedAt && <StatusBadge tone={t.acceptedAt ? 'green' : 'amber'}>{t.acceptedAt ? 'Accepted' : 'Waiting for rider'}</StatusBadge>}
                   <StatusBadge tone={p.tone}>{p.label}</StatusBadge>
                   <button type="button" className="icon-btn icon-btn-sm" onClick={() => setForm({ item: t })} aria-label="Edit"><Pencil size={14} /></button>
                   {(isManager || t.createdBy === user.id) && (

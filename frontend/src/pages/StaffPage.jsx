@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, UserCog, IndianRupee, Power, Phone } from 'lucide-react';
+import { Plus, Pencil, Trash2, UserCog, Banknote, Power, Phone } from 'lucide-react';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
 import FormModal from '../components/common/FormModal';
@@ -22,8 +22,8 @@ export default function StaffPage() {
     const s = {};
     db.staff.forEach((m) => { s[m.id] = { present: 0, half: 0, leave: 0, absent: 0, handled: 0, salaryPaid: 0 }; });
     db.attendance.filter((a) => a.date.startsWith(month)).forEach((a) => { if (s[a.staffId]) s[a.staffId][a.status] += 1; });
-    db.orders.forEach((o) => o.history.forEach((h) => { if (h.at.startsWith(month) && s[h.by]) s[h.by].handled += 1; }));
-    db.expenses.filter((e) => e.category === 'Salary' && e.date.startsWith(month) && e.staffId).forEach((e) => { if (s[e.staffId]) s[e.staffId].salaryPaid += e.amount; });
+    db.orders.forEach((o) => o.history.forEach((h) => { if (s[h.by] && dateKey(h.at).startsWith(month)) s[h.by].handled += 1; }));
+    db.expenses.filter((e) => e.category === 'Salary' && !e.payFor && e.date.startsWith(month) && e.staffId).forEach((e) => { if (s[e.staffId]) s[e.staffId].salaryPaid += e.amount; });
     return s;
   }, [db.staff, db.attendance, db.orders, db.expenses, month]);
 
@@ -39,8 +39,8 @@ export default function StaffPage() {
   const fields = [
     { key: 'name', label: 'Full name *', required: true },
     { key: 'phone', label: 'Mobile *', required: true, type: 'tel' },
-    { key: 'role', label: 'Role', type: 'select', options: ROLES.filter((r) => r.key !== 'owner' || form?.item?.role === 'owner').map((r) => ({ value: r.key, label: r.label })), hint: 'The role decides which workspace and modules this user can open.' },
-    { key: 'salary', label: 'Monthly salary (₹)', type: 'number', min: 0 },
+    { key: 'role', label: 'Role', type: 'select', options: ROLES.filter((r) => r.key !== 'owner' || form?.item?.role === 'owner').map((r) => ({ value: r.key, label: r.label })), hint: 'The role decides what this person can open. Riders, warehouse and washing staff see only their own portal.' },
+    { key: 'salary', label: 'Monthly salary (Rs)', type: 'number', min: 0, hint: 'A rider without a salary is paid by work (Services & prices › Rider pay).' },
     { key: 'joinedOn', label: 'Joined on', type: 'date' },
     { key: 'email', label: 'Login email', type: 'email', placeholder: 'name@civara.com', hint: 'Optional — add an email + password to let this person sign in.' },
     { key: 'password', label: form?.item?.email ? 'New password' : 'Login password', type: 'password', placeholder: form?.item?.email ? 'Leave blank to keep current' : 'At least 6 characters', hint: 'Required when adding a login; blank keeps the current password.' },
@@ -105,7 +105,7 @@ export default function StaffPage() {
     const amount = await ui.prompt({
       title: `Pay salary · ${s.name}`,
       message: `Monthly ${formatCurrency(s.salary)} · ${days} days worked this month${st.salaryPaid ? ` · ${formatCurrency(st.salaryPaid)} already paid` : ''}.`,
-      label: 'Amount (₹)',
+      label: 'Amount (Rs)',
       defaultValue: String(Math.max(0, s.salary - st.salaryPaid)),
       confirmLabel: 'Record payment',
       required: true,
@@ -133,7 +133,7 @@ export default function StaffPage() {
           <div className="table-wrap">
             <table className="table">
               <thead>
-                <tr><th>Name</th><th>Role</th><th>Login</th><th className="num">Salary</th><th>Joined</th><th className="num">Days this month</th><th className="num">Order updates</th><th>Status</th><th /></tr>
+                <tr><th>Name</th><th>Phone</th><th>Role</th><th>Login</th><th className="num">Salary</th><th>Joined</th><th className="num">Days this month</th><th className="num">Order updates</th><th>Status</th><th /></tr>
               </thead>
               <tbody>
                 {rows.map((s) => {
@@ -145,10 +145,10 @@ export default function StaffPage() {
                           <Avatar name={s.name} size="sm" />
                           <div>
                             <span className="strong">{s.name}</span>{s.id === user.id && <span className="mini-tag">You</span>}
-                            <div className="cell-sub"><a href={`tel:${s.phone}`}><Phone size={11} /> {s.phone}</a></div>
                           </div>
                         </div>
                       </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{s.phone ? <a href={`tel:${s.phone}`}><Phone size={11} /> {s.phone}</a> : '—'}</td>
                       <td>{ROLE_LABEL[s.role]}</td>
                       <td>{s.email ? (<><span className="strong">{s.email}</span><div className="cell-sub">Can sign in</div></>) : (<span className="cell-sub">No login</span>)}</td>
                       <td className="num">{s.salary ? formatCurrency(s.salary) : '—'}{st.salaryPaid > 0 && <div className="cell-sub text-green">Paid {formatCurrency(st.salaryPaid)}</div>}</td>
@@ -157,7 +157,7 @@ export default function StaffPage() {
                       <td className="num">{st.handled}</td>
                       <td><StatusBadge tone={s.active ? 'green' : 'gray'}>{s.active ? 'Active' : 'Inactive'}</StatusBadge></td>
                       <td className="row-actions">
-                        {s.salary > 0 && s.active && <button type="button" className="btn btn-sm btn-soft" onClick={() => paySalary(s)}><IndianRupee size={14} /> Pay</button>}
+                        {s.salary > 0 && s.active && <button type="button" className="btn btn-sm btn-soft" onClick={() => paySalary(s)}><Banknote size={14} /> Pay</button>}
                         <button type="button" className="icon-btn icon-btn-sm" title={s.active ? 'Deactivate' : 'Activate'} aria-label={s.active ? 'Deactivate' : 'Activate'} disabled={s.id === user.id} onClick={() => { update('staff', s.id, { active: !s.active }); ui.toast(s.active ? `${s.name} deactivated` : `${s.name} activated`); }}><Power size={14} /></button>
                         <button type="button" className="icon-btn icon-btn-sm" onClick={() => setForm({ item: s })} aria-label="Edit"><Pencil size={14} /></button>
                         <button type="button" className="icon-btn icon-btn-sm" onClick={() => del(s)} aria-label="Delete"><Trash2 size={14} /></button>

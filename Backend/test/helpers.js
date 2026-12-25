@@ -11,6 +11,7 @@ export function prepareEnv(env = {}) {
   process.env.LOGIN_WINDOW_MINUTES = '10';
   process.env.RESET_MAX_REQUESTS = '1000';
   process.env.NODE_ENV = 'test';
+  process.env.AUTH_DISABLED = 'false';
   Object.assign(process.env, env);
   // Each test process gets its own throwaway MySQL database (dropped on close).
   process.env.DB_NAME = process.env.DB_NAME || `civara_laundry_test_${process.pid}_${Date.now().toString(36)}`;
@@ -113,9 +114,25 @@ export async function readTable(table) {
   return rows.map((r) => JSON.parse(r.data));
 }
 
+/** Fixed billing used by the bill arithmetic tests, independent of the shop's default rates. */
+export async function useTestBilling(api, token) {
+  const r = await api.patch('/api/settings', {
+    section: 'billing',
+    patch: { deliveryCharge: 40, deliveryRule: 'amount', freeDeliveryAbove: 499 },
+  }, token);
+  if (r.status !== 200) throw new Error(`billing setup failed: ${r.status} ${JSON.stringify(r.data)}`);
+}
+
 /** Fetch the whole snapshot with a token (handy for assertions). */
 export async function getState(api, token) {
   const r = await api.get('/api/state', token);
   if (r.status !== 200) throw new Error(`GET /api/state failed: ${r.status} ${JSON.stringify(r.data)}`);
   return r.data;
+}
+
+/** Give a demo rider a login and sign in: only the rider can accept work. */
+export async function riderToken(api, admin, id = 'stf_rdr1') {
+  const email = `${id}@rider.com`;
+  await api.patch(`/api/staff/${id}`, { email, password: 'secret1' }, admin);
+  return api.login(email, 'secret1');
 }

@@ -1,6 +1,8 @@
 ﻿import { addDays, dateKey } from '../utils/util.js';
 import { computeTotals } from '../utils/pricing.js';
 import { DEFAULT_SETTINGS } from '../models/settingsModel.js';
+import { WEBSITE_GARMENTS, WEBSITE_PLANS, WEBSITE_SERVICES } from '../models/websiteCatalogue.js';
+import { planEndDate, subscriptionUsage } from '../utils/subscriptions.js';
 
 // Small deterministic PRNG so the demo data is the same on every reset.
 function rng(seed) {
@@ -13,41 +15,6 @@ function rng(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-
-const SERVICES = [
-  { id: 'svc_wf', name: 'Wash & Fold', code: 'WF', unit: 'kg', rate: 80, turnaround: 2, tone: 'blue', active: true, description: 'Machine wash, tumble dry and neatly folded.' },
-  { id: 'svc_wi', name: 'Wash & Iron', code: 'WI', unit: 'kg', rate: 120, turnaround: 2, tone: 'teal', active: true, description: 'Washed, dried and steam ironed on hangers.' },
-  { id: 'svc_dc', name: 'Dry Cleaning', code: 'DC', unit: 'piece', rate: 0, turnaround: 3, tone: 'purple', active: true, description: 'Solvent clean for delicate and formal wear.' },
-  { id: 'svc_si', name: 'Steam Iron', code: 'SI', unit: 'piece', rate: 0, turnaround: 1, tone: 'amber', active: true, description: 'Pressing only, garments already clean.' },
-  { id: 'svc_pl', name: 'Premium Laundry', code: 'PL', unit: 'piece', rate: 0, turnaround: 2, tone: 'green', active: true, description: 'Hand wash per piece with fabric care.' },
-  { id: 'svc_sc', name: 'Shoe & Bag Care', code: 'SC', unit: 'piece', rate: 0, turnaround: 4, tone: 'orange', active: true, description: 'Deep clean, deodorise and polish.' },
-];
-
-// [name, category, dryClean, steamIron, premium, shoeCare]
-const GARMENT_ROWS = [
-  ['Shirt', 'Men', 120, 15, 60], ['T-shirt', 'Men', 100, 12, 50], ['Trousers', 'Men', 130, 15, 60],
-  ['Jeans', 'Men', 140, 20, 70], ['Suit (2 pc)', 'Men', 450, 80], ['Blazer', 'Men', 300, 60],
-  ['Kurta', 'Men', 130, 20, 60], ['Sherwani', 'Men', 650, 120], ['Jacket', 'Men', 350, 60],
-  ['Saree (cotton)', 'Women', 250, 60, 150], ['Saree (silk)', 'Women', 380, 80], ['Lehenga', 'Women', 900, 150],
-  ['Salwar suit (3 pc)', 'Women', 220, 40, 110], ['Dress', 'Women', 220, 30, 100], ['Blouse', 'Women', 90, 12, 45],
-  ['Top', 'Women', 100, 12, 50], ['Dupatta', 'Women', 90, 15, 40],
-  ['Kids wear', 'Kids', 70, 10, 35], ['School uniform', 'Kids', 90, 12, 45],
-  ['Bedsheet (single)', 'Household', 120, 30, 70], ['Bedsheet (double)', 'Household', 160, 40, 90],
-  ['Blanket', 'Household', 350, null, 250], ['Quilt / Razai', 'Household', 450, null, 300],
-  ['Curtain panel', 'Household', 200, 40, 120], ['Pillow cover', 'Household', 40, 8, 25],
-  ['Sofa cover', 'Household', 180, null, 120], ['Towel', 'Household', null, null, 30],
-  ['Sports shoes', 'Shoes & bags', null, null, null, 350], ['Leather shoes', 'Shoes & bags', null, null, null, 400],
-  ['Sneakers (premium)', 'Shoes & bags', null, null, null, 550], ['Handbag', 'Shoes & bags', null, null, null, 600],
-];
-
-const GARMENTS = GARMENT_ROWS.map(([name, category, dc, si, pl, sc], i) => {
-  const prices = {};
-  if (dc) prices.svc_dc = dc;
-  if (si) prices.svc_si = si;
-  if (pl) prices.svc_pl = pl;
-  if (sc) prices.svc_sc = sc;
-  return { id: `gar_${i + 1}`, name, category, prices, active: true };
-});
 
 const ADDONS = [
   { id: 'add_starch', name: 'Starch', price: 20, active: true },
@@ -75,8 +42,8 @@ const CUSTOMER_NAMES = [
   'Arnav Gupta', 'Tanvi Shetty', 'Harsh Agarwal', 'Riya Banerjee', 'Varun Chopra', 'Shreya Ghosh', 'Kunal Malhotra', 'Aditi Mishra',
   'Yash Thakur', 'Nandini Krishnan', 'Omkar Patil', 'Sanya Arora', 'Dev Bhatia', 'Zoya Khan', 'Gautam Saxena', 'Lavanya Murthy',
 ];
-const AREAS = ['Koramangala', 'HSR Layout', 'BTM Layout', 'Indiranagar', 'Jayanagar', 'Ejipura', 'Bellandur', 'Domlur'];
-const STREETS = ['1st Main', '4th Cross', '17th Main', '80 Feet Road', '6th Block', 'Sector 2', '27th Cross', 'Inner Ring Road'];
+const AREAS = ['Kalanki', 'Bafal', 'Kalimati', 'Balkhu', 'Baneshwor', 'Kirtipur', 'Swayambhu', 'Tripureshwor'];
+const STREETS = ['Ring Road', 'Syuchatar Marg', 'Bafal Marg', 'Ganeshman Singh Path', 'Tankeshwor Marg', 'Kuleshwor Marg', 'Soltimode', 'Rabi Bhawan'];
 
 const INVENTORY = [
   { id: 'inv_1', name: 'Liquid detergent', unit: 'L', qty: 18, reorderLevel: 20, costPerUnit: 210, supplier: 'CleanChem Supplies' },
@@ -103,8 +70,8 @@ export function createSeed() {
   };
 
   const settings = structuredClone(DEFAULT_SETTINGS);
-  const services = structuredClone(SERVICES);
-  const garments = structuredClone(GARMENTS);
+  const services = structuredClone(WEBSITE_SERVICES);
+  const garments = structuredClone(WEBSITE_GARMENTS);
   const addons = structuredClone(ADDONS);
   const staff = structuredClone(STAFF);
   const catalog = { services, addons, billing: settings.billing };
@@ -130,6 +97,20 @@ export function createSeed() {
   const riders = ['stf_rdr1', 'stf_rdr2'];
   const orders = [];
   const payments = [];
+
+  // A few customers on monthly plans; everybody else pays per order.
+  const plans = structuredClone(WEBSITE_PLANS);
+  const subscriptions = [['cus_2', 'plan_standard', -12], ['cus_6', 'plan_basic', -27], ['cus_9', 'plan_premium', -5]].map(([customerId, planId, offset], i) => {
+    const plan = plans.find((p) => p.id === planId);
+    const startDate = dateKey(addDays(now, offset));
+    const id = `sub_${i + 1}`;
+    const at = atDay(offset, 10).toISOString();
+    payments.push({ id: `pay_${payments.length + 1}`, orderId: null, subscriptionId: id, customerId, amount: plan.price, method: 'cash', at, note: plan.name, by: 'stf_cnt1', kind: 'subscription' });
+    return {
+      id, customerId, planId, planName: plan.name, price: plan.price, kgLimit: plan.kgLimit, pickupLimit: plan.pickupLimit,
+      startDate, endDate: planEndDate(startDate), status: 'active', note: '', createdAt: at, createdBy: 'stf_cnt1',
+    };
+  });
   let number = settings.billing.nextNumber;
 
   const makeItems = () => {
@@ -143,19 +124,19 @@ export function createSeed() {
         const weight = Math.round((2 + rand() * 6) * 10) / 10;
         lines.push({ id: `ln_${number}_${i}`, serviceId: svc.id, garmentId: null, name: `${svc.name} (per kg)`, qty: int(6, 18), weight, unitPrice: svc.rate, addonIds: rand() < 0.2 ? ['add_fragrance'] : [], color: '', brand: '', notes: '' });
       } else {
-        const svcId = rand() < 0.5 ? 'svc_dc' : rand() < 0.6 ? 'svc_si' : rand() < 0.85 ? 'svc_pl' : 'svc_sc';
+        const svcId = rand() < 0.5 ? 'svc_pc' : rand() < 0.6 ? 'svc_dc' : rand() < 0.85 ? 'svc_pl' : pick(['svc_sc', 'svc_bl']);
         const options = garments.filter((g) => g.prices[svcId]);
         const g = pick(options);
         if (lines.some((l) => l.garmentId === g.id && l.serviceId === svcId)) continue;
         lines.push({
           id: `ln_${number}_${i}`, serviceId: svcId, garmentId: g.id, name: g.name,
-          qty: svcId === 'svc_si' ? int(3, 12) : int(1, 4), weight: 0, unitPrice: g.prices[svcId],
+          qty: svcId === 'svc_pc' ? int(2, 6) : int(1, 2), weight: 0, unitPrice: g.prices[svcId],
           addonIds: rand() < 0.15 ? ['add_stain'] : rand() < 0.2 && svcId !== 'svc_sc' ? ['add_starch'] : [],
           color: rand() < 0.4 ? pick(['White', 'Navy', 'Black', 'Maroon', 'Beige', 'Olive']) : '', brand: '', notes: '',
         });
       }
     }
-    return lines.length ? lines : [{ id: `ln_${number}_x`, serviceId: 'svc_si', garmentId: 'gar_1', name: 'Shirt', qty: 5, weight: 0, unitPrice: 15, addonIds: [], color: '', brand: '', notes: '' }];
+    return lines.length ? lines : [{ id: `ln_${number}_x`, serviceId: 'svc_pc', garmentId: 'gar_shirt', name: 'T-shirt / Shirt', qty: 5, weight: 0, unitPrice: 75, addonIds: [], color: '', brand: '', notes: '' }];
   };
 
   const statusFor = (offset) => {
@@ -178,7 +159,8 @@ export function createSeed() {
       const hasPickup = rand() < 0.3;
       const hasDelivery = rand() < 0.45;
       const status = statusFor(offset);
-      const totals = computeTotals(items, catalog, { express, hasDelivery: hasDelivery || hasPickup, discountType: 'percent', discountValue: rand() < 0.1 ? 10 : 0 });
+      const sub = subscriptions.find((x) => x.customerId === customer.id && dateKey(createdAt) >= x.startDate);
+      const totals = computeTotals(items, catalog, { plan: sub ? subscriptionUsage(sub, orders) : null, express, hasDelivery: hasDelivery || hasPickup, discountType: 'percent', discountValue: rand() < 0.1 ? 10 : 0 });
       const createdBy = pick(counterStaff);
       const slot = pick(settings.slots);
 
@@ -198,6 +180,7 @@ export function createSeed() {
         id,
         number: `${settings.billing.prefix}-${number}`,
         customerId: customer.id,
+        subscriptionId: sub?.id ?? null,
         createdAt: createdAt.toISOString(),
         dueAt: dueAt.toISOString(),
         status: finalStatus,
@@ -228,7 +211,7 @@ export function createSeed() {
       };
       if (finalStatus !== 'cancelled') {
         const r = rand();
-        const method = pick(['cash', 'upi', 'upi', 'upi', 'card']);
+        const method = pick(['cash', 'bank', 'bank', 'bank', 'cash']);
         if (finalStatus === 'delivered') {
           if (r < 0.88) pay(order.total, new Date(history[history.length - 1].at), method);
           else if (r < 0.95) pay(Math.round(order.total / 2), createdAt, method);
@@ -270,12 +253,12 @@ export function createSeed() {
 
   // Wallet top-ups as payments too, so the ledger matches balances.
   customers.filter((c) => c.wallet > 0).forEach((c) => {
-    payments.push({ id: `pay_${payments.length + 1}`, orderId: null, customerId: c.id, amount: c.wallet, method: 'upi', at: atDay(-int(5, 30), 12).toISOString(), note: 'Prepaid wallet top-up', by: 'stf_cnt1', kind: 'topup' });
+    payments.push({ id: `pay_${payments.length + 1}`, orderId: null, customerId: c.id, amount: c.wallet, method: 'bank', at: atDay(-int(5, 30), 12).toISOString(), note: 'Prepaid wallet top-up', by: 'stf_cnt1', kind: 'topup' });
   });
 
   const coupons = [
     { id: 'cpn_1', code: 'WELCOME20', type: 'percent', value: 20, maxDiscount: 200, minOrder: 300, expiresOn: dateKey(addDays(now, 60)), active: true, description: 'First order discount' },
-    { id: 'cpn_2', code: 'FLAT100', type: 'flat', value: 100, maxDiscount: 0, minOrder: 999, expiresOn: dateKey(addDays(now, 20)), active: true, description: 'Flat ₹100 off on ₹999+' },
+    { id: 'cpn_2', code: 'FLAT100', type: 'flat', value: 100, maxDiscount: 0, minOrder: 999, expiresOn: dateKey(addDays(now, 20)), active: true, description: 'Flat Rs 100 off on Rs 999+' },
     { id: 'cpn_3', code: 'DIWALI25', type: 'percent', value: 25, maxDiscount: 300, minOrder: 500, expiresOn: dateKey(addDays(now, -15)), active: false, description: 'Festive offer (ended)' },
   ];
 
@@ -286,9 +269,9 @@ export function createSeed() {
       expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Rent', amount: 45000, method: 'bank', paidTo: 'Landlord – Mr. Rao', note: 'Monthly shop rent' });
       expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Salary', amount: 141000, method: 'bank', paidTo: 'Staff payroll', note: 'Monthly salaries' });
     }
-    if (d.getDate() === 8) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Electricity', amount: int(9000, 13000), method: 'upi', paidTo: 'BESCOM', note: '' });
-    if (d.getDate() === 10) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Water', amount: int(1500, 2500), method: 'upi', paidTo: 'BWSSB', note: '' });
-    if (rand() < 0.35) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: pick(['Supplies', 'Fuel & transport', 'Miscellaneous', 'Supplies', 'Maintenance']), amount: int(2, 30) * 50, method: pick(['cash', 'cash', 'upi']), paidTo: pick(['CleanChem Supplies', 'Petrol pump', 'Tea & snacks', 'PackRight', 'Electrician']), note: '' });
+    if (d.getDate() === 8) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Electricity', amount: int(9000, 13000), method: 'bank', paidTo: 'NEA', note: '' });
+    if (d.getDate() === 10) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: 'Water', amount: int(1500, 2500), method: 'bank', paidTo: 'KUKL', note: '' });
+    if (rand() < 0.35) expenses.push({ id: `exp_${expenses.length + 1}`, date: dateKey(d), category: pick(['Supplies', 'Fuel & transport', 'Miscellaneous', 'Supplies', 'Maintenance']), amount: int(2, 30) * 50, method: pick(['cash', 'cash', 'bank']), paidTo: pick(['CleanChem Supplies', 'Petrol pump', 'Tea & snacks', 'PackRight', 'Electrician']), note: '' });
   }
 
   const attendance = [];
@@ -336,6 +319,8 @@ export function createSeed() {
     garments,
     addons,
     coupons,
+    plans,
+    subscriptions,
     customers,
     staff,
     orders,

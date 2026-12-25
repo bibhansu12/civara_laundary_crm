@@ -1,14 +1,13 @@
 import { useState } from 'react';
-import { LogIn, UserPlus, RotateCcw, ShieldCheck } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { LogIn, UserPlus, ShieldCheck, Store } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
-import { useStore } from '../context/StoreContext';
-import { useUI } from '../context/UIContext';
 import { Field } from '../components/common/ui';
 
 export default function LoginPage() {
-  const { login, signup, shop, demo, refreshBootstrap } = useAuth();
-  const { resetDemo } = useStore();
-  const ui = useUI();
+  const { login, signup, shop, demo, authDisabled, openWithoutLogin } = useAuth();
+
+  const navigate = useNavigate();
 
   const [tab, setTab] = useState('login');
   const [name, setName] = useState('');
@@ -46,6 +45,9 @@ export default function LoginPage() {
     }
     setBusy(true);
     setError('');
+    // Sign out in a portal keeps its address, and the owner would then land in that portal.
+    // Portal staff are sent on to their own portal from the start page.
+    if (window.location.pathname.startsWith('/portal/')) navigate('/', { replace: true });
     try {
       if (tab === 'login') await login(em, password);
       else await signup(name.trim(), em, password);
@@ -55,28 +57,6 @@ export default function LoginPage() {
       setBusy(false);
     }
     return undefined;
-  };
-
-  const resetData = async () => {
-    const ok = await ui.confirm({
-      title: 'Reset demo data?',
-      message: 'Restores the original demo shop data and the demo admin login (admin@civara.com / admin123).',
-      confirmLabel: 'Reset to demo',
-      tone: 'danger',
-    });
-    if (!ok) return;
-    try {
-      await resetDemo();
-      await refreshBootstrap();
-      setName('');
-      setEmail('');
-      setPassword('');
-      setConfirm('');
-      setError('');
-      ui.toast('Demo data restored');
-    } catch (err) {
-      ui.toast(err?.message || 'Could not reset demo data.', 'error');
-    }
   };
 
   return (
@@ -184,12 +164,14 @@ export default function LoginPage() {
         )}
 
         <p className="login-hint">
-          Staff users sign in with the login email and password set for them in Staff. Every login has its own separate workspace and data, with a role-based interface.
+          Staff sign in with the email and password set for them on the Staff page. Riders, warehouse staff and washing staff then see only their own portal.
         </p>
 
-        <button type="button" className="link-btn login-reset" onClick={resetData} disabled={busy}>
-          <RotateCcw size={13} /> Reset demo data
-        </button>
+        {authDisabled && (
+          <button type="button" className="btn btn-block" onClick={() => { navigate('/'); openWithoutLogin(); }} disabled={busy}>
+            <Store size={16} /> Open the shop without login
+          </button>
+        )}
       </div>
     </div>
   );

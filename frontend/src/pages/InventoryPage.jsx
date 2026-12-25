@@ -9,14 +9,17 @@ import { PageHeader, Segmented, SearchInput, EmptyState, Field } from '../compon
 import { useStore } from '../context/StoreContext';
 import { useUI } from '../context/UIContext';
 import { dateKey, formatCurrency, formatDateTime, formatNumber, uid } from '../utils/format';
-import { downloadCSV } from '../utils/csv';
+import { downloadPDF } from '../utils/pdf';
 
-const itemFields = [
+const UNITS = ['kg', 'g', 'L', 'ml', 'pcs', 'packet', 'bottle', 'can', 'box', 'bag', 'roll', 'dozen'];
+
+// Units already used by other items stay in the list, so an old item keeps its unit.
+const itemFields = (inventory) => [
   { key: 'name', label: 'Item name *', required: true, span: 2 },
-  { key: 'unit', label: 'Unit *', required: true, placeholder: 'L, kg, pcs, bottle…' },
-  { key: 'qty', label: 'Current stock', type: 'number', min: 0 },
-  { key: 'reorderLevel', label: 'Reorder at *', type: 'number', min: 0, required: true, hint: 'Alert when stock falls to this level' },
-  { key: 'costPerUnit', label: 'Cost per unit (₹)', type: 'number', min: 0 },
+  { key: 'unit', label: 'Unit *', type: 'select', required: true, placeholderOption: 'Choose unit', options: [...new Set([...UNITS, ...inventory.map((i) => i.unit).filter(Boolean)])], otherOption: 'Other (type it)…', placeholder: 'Type the unit', maxLength: 20 },
+  { key: 'qty', label: 'Stock value', type: 'number', min: 0 },
+  { key: 'reorderLevel', label: 'Low stock value alert *', type: 'number', min: 0, required: true, hint: 'Alert when stock falls to this level' },
+  { key: 'costPerUnit', label: 'Cost per unit (Rs)', type: 'number', min: 0 },
   { key: 'supplier', label: 'Supplier', span: 2 },
 ];
 
@@ -69,10 +72,10 @@ function StockModal({ item, direction, onClose }) {
             <label className="check-row"><input type="checkbox" checked={addExpense} onChange={(e) => setAddExpense(e.target.checked)} /> Record the purchase as an expense</label>
             {addExpense && (
               <div className="form-grid">
-                <Field label="Amount paid (₹)"><input className="input" type="number" min="0" value={cost} placeholder={autoCost ? String(autoCost) : '0'} onChange={(e) => setCost(e.target.value)} /></Field>
+                <Field label="Amount paid (Rs)"><input className="input" type="number" min="0" value={cost} placeholder={autoCost ? String(autoCost) : '0'} onChange={(e) => setCost(e.target.value)} /></Field>
                 <Field label="Paid by">
                   <select className="input" value={method} onChange={(e) => setMethod(e.target.value)}>
-                    <option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank transfer</option><option value="card">Card</option>
+                    <option value="cash">Cash</option><option value="bank">Bank transfer</option>
                   </select>
                 </Field>
               </div>
@@ -96,6 +99,7 @@ export default function InventoryPage() {
   const [tab, setTab] = useState('stock');
   const [query, setQuery] = useState('');
   const [lowOnly, setLowOnly] = useState(false);
+  const [usedOnly, setUsedOnly] = useState(false); // movement log: what was used this month
   const [form, setForm] = useState(null);
   const [stock, setStock] = useState(null); // { item, direction }
 
@@ -104,7 +108,11 @@ export default function InventoryPage() {
   const q = query.trim().toLowerCase();
   const rows = db.inventory.filter((i) => (!lowOnly || i.qty <= i.reorderLevel) && (!q || i.name.toLowerCase().includes(q) || i.supplier?.toLowerCase().includes(q)));
   const itemName = (id) => db.inventory.find((i) => i.id === id);
-  const usedThisMonth = db.stockMoves.filter((m) => m.kind === 'out' && m.at.slice(0, 7) === dateKey().slice(0, 7)).length;
+  const isUsedNow = (m) => m.kind === 'out' && dateKey(m.at).slice(0, 7) === dateKey().slice(0, 7);
+  const usedThisMonth = db.stockMoves.filter(isUsedNow).length;
+  const moves = usedOnly ? db.stockMoves.filter(isUsedNow) : db.stockMoves;
+  // A card on top shows its items below.
+  const showStock = (onlyLow) => () => { setTab('stock'); setLowOnly(onlyLow); setQuery(''); };
 
   const save = (v) => {
     if (form.item) update('inventory', form.item.id, v);
@@ -121,14 +129,14 @@ export default function InventoryPage() {
   };
 
   const exportReorder = () => {
-    downloadCSV(`reorder-list-${dateKey()}.csv`, low, [
+    downloadPDF(`reorder-list-${dateKey()}.pdf`, low, [
       { label: 'Item', value: (i) => i.name },
       { label: 'In stock', value: (i) => i.qty },
       { label: 'Unit', value: (i) => i.unit },
-      { label: 'Reorder level', value: (i) => i.reorderLevel },
+      { label: 'Low stock value alert', value: (i) => i.reorderLevel },
       { label: 'Suggested order', value: (i) => Math.max(0, i.reorderLevel * 2 - i.qty) },
       { label: 'Supplier', value: (i) => i.supplier },
-    ]);
+    ], { title: 'Reorder list', shop: db.settings.shop });
     ui.toast('Reorder list exported');
   };
 
@@ -139,19 +147,20 @@ export default function InventoryPage() {
         subtitle="Detergents, chemicals and packing supplies."
         actions={
           <>
-            {low.length > 0 && <button type="button" className="btn" onClick={exportReorder}><Download size={16} /> Reorder list</button>}
+            {low.length > 0 && <button type="button" className="btn" onClick={exportReorder}><Download size={16} /> Download</button>}
             <button type="button" className="btn btn-primary" onClick={() => setForm({ item: null })}><Plus size={16} /> Add item</button>
           </>
         }
       />
 
       <div className="grid-4">
-        <StatCard icon={Boxes} tone="blue" label="Items tracked" value={db.inventory.length} sub={`${db.stockMoves.length} stock movements`} />
-        <StatCard icon={AlertTriangle} tone={low.length ? 'amber' : 'gray'} label="Low stock" value={low.length} sub={low.length ? low.map((i) => i.name).slice(0, 2).join(', ') : 'All above reorder level'} />
-        <StatCard icon={PackagePlus} tone="green" label="Stock value" value={formatCurrency(value)} sub="At purchase cost" />
-        <StatCard icon={History} tone="gray" label="Usage entries" value={usedThisMonth} sub="This month" />
+        <StatCard icon={Boxes} tone="blue" onClick={showStock(false)} label="Items tracked" value={db.inventory.length} sub={`${db.stockMoves.length} stock movements`} />
+        <StatCard icon={AlertTriangle} tone={low.length ? 'amber' : 'gray'} onClick={showStock(true)} label="Low stock" value={low.length} sub={low.length ? low.map((i) => i.name).slice(0, 2).join(', ') : 'All above the alert value'} />
+        <StatCard icon={PackagePlus} tone="green" onClick={showStock(false)} label="Stock value" value={formatCurrency(value)} sub="At purchase cost" />
+        <StatCard icon={History} tone="gray" onClick={() => { setTab('history'); setUsedOnly(true); }} label="Usage entries" value={usedThisMonth} sub="This month" />
       </div>
 
+      <div id="card-list" />
       <Segmented label="Section" value={tab} onChange={setTab} options={[{ key: 'stock', label: 'Stock' }, { key: 'history', label: 'Movement log' }]} />
 
       {tab === 'stock' && (
@@ -172,7 +181,7 @@ export default function InventoryPage() {
                       <tr key={i.id}>
                         <td><span className="strong">{i.name}</span>{isLow && <> <StatusBadge tone="amber">Low</StatusBadge></>}</td>
                         <td style={{ minWidth: 180 }}>
-                          <div className="stock-line"><strong>{formatNumber(i.qty, 2)} {i.unit}</strong><span className="cell-sub">reorder at {i.reorderLevel}</span></div>
+                          <div className="stock-line"><strong>{formatNumber(i.qty, 2)} {i.unit}</strong><span className="cell-sub">low stock alert at {i.reorderLevel}</span></div>
                           <div className={`meter ${isLow ? 'tone-amber' : 'tone-teal'}`}><div style={{ width: `${pct}%` }} /></div>
                         </td>
                         <td className="num">{formatCurrency(i.costPerUnit)}</td>
@@ -196,12 +205,13 @@ export default function InventoryPage() {
 
       {tab === 'history' && (
         <Card>
-          {db.stockMoves.length === 0 ? <EmptyState icon={History} title="No movements yet" /> : (
+          <div className="toolbar-row"><label className="check-row"><input type="checkbox" checked={usedOnly} onChange={(e) => setUsedOnly(e.target.checked)} /> Used this month only</label></div>
+          {moves.length === 0 ? <EmptyState icon={History} title="No movements yet" /> : (
             <div className="table-wrap">
               <table className="table">
                 <thead><tr><th>When</th><th>Item</th><th className="num">Change</th><th>Reason</th><th>By</th></tr></thead>
                 <tbody>
-                  {db.stockMoves.slice(0, 200).map((m) => {
+                  {moves.slice(0, 200).map((m) => {
                     const item = itemName(m.itemId);
                     return (
                       <tr key={m.id}>
@@ -220,7 +230,7 @@ export default function InventoryPage() {
         </Card>
       )}
 
-      {form && <FormModal title={form.item ? 'Edit item' : 'Add item'} fields={form.item ? itemFields.filter((f) => f.key !== 'qty') : itemFields} initial={form.item ?? { qty: 0, reorderLevel: 0, costPerUnit: 0 }} onSubmit={save} onClose={() => setForm(null)} />}
+      {form && <FormModal title={form.item ? 'Edit item' : 'Add item'} fields={itemFields(db.inventory).filter((f) => !form.item || f.key !== 'qty')} initial={form.item ?? { qty: 0, reorderLevel: 0, costPerUnit: 0 }} onSubmit={save} onClose={() => setForm(null)} />}
       {stock && <StockModal item={stock.item} direction={stock.direction} onClose={() => setStock(null)} />}
     </>
   );

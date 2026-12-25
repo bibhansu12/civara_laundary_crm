@@ -51,6 +51,16 @@ export function optionalNumber(value, label, { min = -Infinity, max = Infinity, 
   return requireNumber(value, label, { min, max, positive, integer });
 }
 
+/** Number of clothes; empty means nobody counted them. */
+export function piecesField(value) {
+  return optionalNumber(value, 'Number of clothes', { min: 1, max: 10_000, integer: true, fallback: null });
+}
+
+/** Weight the customer gave when booking a pickup, in kg; empty means not known. Never billed. */
+export function pickupKgField(value) {
+  return optionalNumber(value, 'Weight (kg)', { min: 0.1, max: 10_000, fallback: null });
+}
+
 export function booleanField(value, label, fallback = false) {
   if (value === undefined || value === null) return fallback;
   if (typeof value !== 'boolean') {

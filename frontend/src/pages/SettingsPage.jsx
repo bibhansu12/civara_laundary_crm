@@ -1,31 +1,27 @@
 import { useMemo, useRef, useState } from 'react';
 import {
-  Store, Receipt, Clock, MessageSquare, ShieldCheck, Database, Plus, Trash2, Download, Upload, RotateCcw, Eraser, Lock, KeyRound,
+  Store, Receipt, Clock, ReceiptText, ShieldCheck, Database, Plus, Trash2, Download, Upload, RotateCcw, Eraser, Lock, KeyRound,
 } from 'lucide-react';
 import Card from '../components/common/Card';
-import { PageHeader, ChipTabs, Field, Toggle, MiniStat } from '../components/common/ui';
+import { PageHeader, ChipTabs, Field, MiniStat } from '../components/common/ui';
 import { useStore } from '../context/StoreContext';
 import { useUI } from '../context/UIContext';
 import { useAuth } from '../hooks/useAuth';
 import { DEFAULT_SETTINGS } from '../data/seed';
-import { ROLES, ROLE_LABEL, PERMISSION_KEYS } from '../utils/constants';
-import { TEMPLATE_LABELS, fillTemplate } from '../utils/messages';
-import { dateKey, formatDate, todayKey } from '../utils/format';
+import { ROLES, ROLE_LABEL, PERMISSION_KEYS, PLACE_ROLES } from '../utils/constants';
+import { dateKey, formatDate, todayKey, formatSlot } from '../utils/format';
 import { downloadJSON } from '../utils/csv';
 import { apiGet } from '../services/api';
 
 const TABS = [
   { key: 'shop', label: 'Shop details' },
-  { key: 'billing', label: 'Billing & tax' },
+  { key: 'billing', label: 'Billing' },
   { key: 'slots', label: 'Pickup slots' },
-  { key: 'templates', label: 'Message templates' },
+  { key: 'receipt', label: 'Receipt footer' },
   { key: 'access', label: 'Roles & access' },
   { key: 'account', label: 'My account' },
   { key: 'backup', label: 'Backup & data' },
 ];
-
-const TEMPLATE_KEYS = ['received', 'ready', 'out', 'delivered', 'reminder'];
-const TEMPLATE_HINT = 'Placeholders: {name}, {order}, {total}, {balance}, {due}, {pieces}, {shop}';
 
 /* ------------------------------------------------------------------ */
 /* Shop details                                                        */
@@ -74,10 +70,10 @@ function ShopForm() {
           <input id="shop-name" className="input" value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder="Civara Laundry" />
         </Field>
         <Field label="Branch / outlet" htmlFor="shop-branch">
-          <input id="shop-branch" className="input" value={draft.branch} onChange={(e) => set('branch', e.target.value)} placeholder="Koramangala" />
+          <input id="shop-branch" className="input" value={draft.branch} onChange={(e) => set('branch', e.target.value)} placeholder="Kalanki, Bafal" />
         </Field>
         <Field label="Phone" htmlFor="shop-phone">
-          <input id="shop-phone" className="input" type="tel" value={draft.phone} onChange={(e) => set('phone', e.target.value)} placeholder="+91 80 4567 8910" />
+          <input id="shop-phone" className="input" type="tel" value={draft.phone} onChange={(e) => set('phone', e.target.value)} placeholder="+977 971-2078120" />
         </Field>
         <Field label="Email" htmlFor="shop-email" error={errors.email}>
           <input id="shop-email" className="input" type="email" value={draft.email} onChange={(e) => set('email', e.target.value)} placeholder="hello@civaralaundry.com" />
@@ -85,8 +81,8 @@ function ShopForm() {
         <Field label="Address" htmlFor="shop-address" className="span-2">
           <textarea id="shop-address" className="input textarea" rows={2} value={draft.address} onChange={(e) => set('address', e.target.value)} placeholder="Street, area, city, PIN" />
         </Field>
-        <Field label="GSTIN" htmlFor="shop-gstin" hint="Printed on receipts and invoices.">
-          <input id="shop-gstin" className="input code-font" value={draft.gstin} onChange={(e) => set('gstin', e.target.value)} placeholder="29ABCDE1234F1Z5" />
+        <Field label="PAN / VAT number" htmlFor="shop-gstin" hint="Printed on receipts and invoices.">
+          <input id="shop-gstin" className="input code-font" value={draft.gstin} onChange={(e) => set('gstin', e.target.value)} placeholder="9-digit number" />
         </Field>
         <div className="form-grid">
           <Field label="Opens at" htmlFor="shop-open">
@@ -106,14 +102,14 @@ function ShopForm() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Billing & tax                                                       */
+/* Billing                                                             */
 /* ------------------------------------------------------------------ */
 const BILLING_NUMBERS = [
-  { key: 'nextNumber', label: 'Next order number', min: 1, step: 1, hint: 'Used for the next order created at the counter.' },
-  { key: 'taxRate', label: 'Tax rate (%)', min: 0, max: 100, step: 0.1 },
+  { key: 'nextNumber', label: 'Next order number', min: 1, step: 1, hint: 'Kept in the records only. Orders are shown by customer ID.' },
   { key: 'expressPct', label: 'Express surcharge (%)', min: 0, max: 100, step: 1, hint: 'Added on top of the order subtotal for express orders.' },
   { key: 'deliveryCharge', label: 'Delivery charge', min: 0, step: 1, hint: 'Applied when an order has pickup or delivery.' },
-  { key: 'freeDeliveryAbove', label: 'Free delivery above', min: 0, step: 1, hint: 'Subtotal at which delivery becomes free.' },
+  { key: 'freeDeliveryAboveKg', label: 'Free delivery above (kg)', min: 0, step: 0.5, hint: 'Normal wash weight. Used when delivery is free by weight.' },
+  { key: 'freeDeliveryAbove', label: 'Free delivery above (Rs)', min: 0, step: 1, hint: 'Order subtotal. Used when delivery is free by amount.' },
   { key: 'defaultTurnaround', label: 'Default turnaround (days)', min: 1, max: 30, step: 1 },
   { key: 'loyaltyEarnPer100', label: 'Loyalty points per 100 spent', min: 0, step: 1 },
   { key: 'pointValue', label: 'Value of 1 point', min: 0, step: 1 },
@@ -158,8 +154,7 @@ function BillingForm() {
     if (Object.keys(next).length) return;
     const patch = {
       prefix,
-      taxEnabled: Boolean(draft.taxEnabled),
-      taxLabel: (draft.taxLabel ?? '').trim() || 'GST',
+      deliveryRule: draft.deliveryRule,
     };
     BILLING_NUMBERS.forEach((f) => {
       const value = Number(draft[f.key]);
@@ -169,7 +164,6 @@ function BillingForm() {
     setDraft((d) => ({
       ...d,
       prefix,
-      taxLabel: patch.taxLabel,
       ...Object.fromEntries(BILLING_NUMBERS.map((f) => [f.key, String(patch[f.key])])),
     }));
     ui.toast('Billing settings saved');
@@ -178,20 +172,15 @@ function BillingForm() {
   return (
     <form className="form-stack" onSubmit={save} noValidate>
       <div className="form-grid">
-        <Field label="Order prefix *" htmlFor="bill-prefix" error={errors.prefix} hint={`Next order: ${(draft.prefix || 'CIV').toUpperCase()}-${draft.nextNumber || '1001'}`}>
+        <Field label="Order prefix *" htmlFor="bill-prefix" error={errors.prefix} hint={`Kept in the records only. Next: ${(draft.prefix || 'CIV').toUpperCase()}-${draft.nextNumber || '1001'}`}>
           <input id="bill-prefix" className="input code-font" value={draft.prefix} onChange={(e) => set('prefix', e.target.value)} placeholder="CIV" />
         </Field>
-        <Field label="Tax label" htmlFor="bill-taxlabel" hint="Shown on bills, e.g. GST or VAT.">
-          <input id="bill-taxlabel" className="input" value={draft.taxLabel} onChange={(e) => set('taxLabel', e.target.value)} placeholder="GST" />
+        <Field label="Delivery is free by" htmlFor="bill-rule" className="span-2" hint="Orders on a monthly plan use the plan's pickups first.">
+          <select id="bill-rule" className="input" value={draft.deliveryRule} onChange={(e) => set('deliveryRule', e.target.value)}>
+            <option value="weight">Weight of normal wash</option>
+            <option value="amount">Order amount</option>
+          </select>
         </Field>
-        <div className="span-2">
-          <Toggle
-            checked={draft.taxEnabled}
-            onChange={(v) => set('taxEnabled', v)}
-            label="Charge tax on orders"
-            description="When off, no tax line is added to new orders and receipts."
-          />
-        </div>
         {BILLING_NUMBERS.map((f) => (
           <Field key={f.key} label={f.label} htmlFor={`bill-${f.key}`} error={errors[f.key]} hint={f.hint}>
             <input
@@ -262,7 +251,7 @@ function SlotsForm() {
 
   return (
     <form className="form-stack" onSubmit={save} noValidate>
-      <p className="settings-note">These time windows appear when booking pickups and deliveries. Use a clear format like <strong>10:00 - 12:00</strong>.</p>
+      <p className="settings-note">These time windows appear when booking pickups and deliveries. Use a clear format like <strong>10:00 - 12:00</strong>; 24-hour times are shown with AM / PM everywhere else.</p>
       <div className="slot-list">
         {slots.map((slot, index) => (
           <div className="input-row" key={index}>
@@ -273,6 +262,7 @@ function SlotsForm() {
               placeholder="e.g. 14:00 - 16:00"
               aria-label={`Pickup slot ${index + 1}`}
             />
+            {formatSlot(slot) !== slot && <span className="muted-text">{formatSlot(slot)}</span>}
             <button
               type="button"
               className="icon-btn btn-ghost-danger"
@@ -298,84 +288,28 @@ function SlotsForm() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Message templates                                                   */
+/* Receipt footer                                                      */
 /* ------------------------------------------------------------------ */
-function TemplatesForm() {
+function ReceiptForm() {
   const { db, updateSettings } = useStore();
   const ui = useUI();
-  const savedTemplates = db.settings.templates ?? {};
-  const savedFooter = db.settings.receiptFooter ?? '';
-  const [templates, setTemplates] = useState(() => Object.fromEntries(TEMPLATE_KEYS.map((k) => [k, savedTemplates[k] ?? ''])));
-  const [footer, setFooter] = useState(savedFooter);
-  const [errors, setErrors] = useState({});
-
-  const sampleOrder = {
-    number: `${db.settings.billing.prefix}-${db.settings.billing.nextNumber}`,
-    total: 640,
-    paid: 200,
-    dueAt: new Date().toISOString(),
-    totals: { pieces: 4 },
-  };
-  const preview = (key, text) => fillTemplate(text, {
-    customer: { name: 'Priya Sharma' },
-    order: sampleOrder,
-    settings: db.settings,
-  });
-
-  const set = (key, value) => {
-    setTemplates((t) => ({ ...t, [key]: value }));
-    setErrors((e) => ({ ...e, [key]: undefined }));
-  };
-
-  const discard = () => {
-    const current = db.settings.templates ?? {};
-    setTemplates(Object.fromEntries(TEMPLATE_KEYS.map((k) => [k, current[k] ?? ''])));
-    setFooter(db.settings.receiptFooter ?? '');
-    setErrors({});
-  };
+  const [footer, setFooter] = useState(db.settings.receiptFooter ?? '');
 
   const save = (e) => {
     e.preventDefault();
-    const next = {};
-    TEMPLATE_KEYS.forEach((k) => {
-      if (!templates[k]?.trim()) next[k] = 'Template cannot be empty.';
-    });
-    setErrors(next);
-    if (Object.keys(next).length) return;
-    const cleaned = Object.fromEntries(TEMPLATE_KEYS.map((k) => [k, templates[k].trim()]));
-    updateSettings('templates', cleaned);
     updateSettings(null, { receiptFooter: footer.trim() });
-    setTemplates(cleaned);
     setFooter(footer.trim());
-    ui.toast('Message templates saved');
+    ui.toast('Receipt footer saved');
   };
 
   return (
     <form className="form-stack" onSubmit={save} noValidate>
-      <p className="settings-note">Templates are pre-filled when you message a customer. {TEMPLATE_HINT}</p>
-      {TEMPLATE_KEYS.map((key) => (
-        <Field key={key} label={TEMPLATE_LABELS[key]} htmlFor={`tpl-${key}`} error={errors[key]}>
-          <textarea
-            id={`tpl-${key}`}
-            className="input textarea"
-            rows={2}
-            value={templates[key]}
-            onChange={(e) => set(key, e.target.value)}
-          />
-          {templates[key]?.trim() && (
-            <div className="template-preview">
-              <span>Preview</span>
-              <p>{preview(key, templates[key])}</p>
-            </div>
-          )}
-        </Field>
-      ))}
-      <Field label="Receipt footer" htmlFor="tpl-footer" hint="Printed at the bottom of every bill and receipt.">
-        <textarea id="tpl-footer" className="input textarea" rows={2} value={footer} onChange={(e) => setFooter(e.target.value)} placeholder="Thank you for your business!" />
+      <Field label="Receipt footer" htmlFor="receipt-footer" hint="Printed at the bottom of every bill and receipt.">
+        <textarea id="receipt-footer" className="input textarea" rows={2} value={footer} onChange={(e) => setFooter(e.target.value)} placeholder="Thank you for your business!" />
       </Field>
       <div className="form-actions">
-        <button type="button" className="btn" onClick={discard}>Discard</button>
-        <button type="submit" className="btn btn-primary">Save templates</button>
+        <button type="button" className="btn" onClick={() => setFooter(db.settings.receiptFooter ?? '')}>Discard</button>
+        <button type="submit" className="btn btn-primary">Save receipt footer</button>
       </div>
     </form>
   );
@@ -388,7 +322,7 @@ function AccessPanel() {
   const { db, updateSettings } = useStore();
   const ui = useUI();
   const { user } = useAuth();
-  const roles = useMemo(() => ROLES.filter((r) => r.key !== 'owner'), []);
+  const roles = useMemo(() => ROLES.filter((r) => r.key !== 'owner' && !PLACE_ROLES.includes(r.key)), []);
   const savedSnapshot = () => {
     const p = db.settings.permissions ?? {};
     return Object.fromEntries(roles.map((r) => [r.key, Array.isArray(p[r.key]) ? [...p[r.key]].sort() : []]));
@@ -720,24 +654,26 @@ const TAB_ICON = {
   shop: Store,
   billing: Receipt,
   slots: Clock,
-  templates: MessageSquare,
+  receipt: ReceiptText,
   access: ShieldCheck,
   account: KeyRound,
   backup: Database,
 };
 
 export default function SettingsPage() {
+  const { authDisabled } = useAuth();
   const [tab, setTab] = useState('shop');
+  const tabs = authDisabled ? TABS.filter((t) => t.key !== 'account') : TABS;
 
   return (
     <>
       <PageHeader
         title="Settings"
-        subtitle="Shop details, billing rules, message templates, access and backups."
+        subtitle="Shop details, billing rules, receipt footer, access and backups."
       />
 
       <div className="filter-tabs settings-tabs" role="tablist" aria-label="Settings sections">
-        {TABS.map((t) => {
+        {tabs.map((t) => {
           const Icon = TAB_ICON[t.key];
           return (
             <button
@@ -758,7 +694,7 @@ export default function SettingsPage() {
         {tab === 'shop' && <ShopForm />}
         {tab === 'billing' && <BillingForm />}
         {tab === 'slots' && <SlotsForm />}
-        {tab === 'templates' && <TemplatesForm />}
+        {tab === 'receipt' && <ReceiptForm />}
         {tab === 'access' && <AccessPanel />}
         {tab === 'account' && <AccountPanel />}
         {tab === 'backup' && <BackupPanel />}
